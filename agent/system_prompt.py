@@ -105,6 +105,25 @@ def _ambient_plugin_profile_name() -> str:
     return str(get_active_profile_name() or "default")
 
 
+def _refined_provider_label(agent: Any) -> Optional[str]:
+    """Return a concise provider label for the runtime identity trailer."""
+    raw_provider = getattr(agent, "provider", None)
+    base_url = getattr(agent, "base_url", None)
+    model = getattr(agent, "model", None)
+    try:
+        from gateway.runtime_footer import _agy_account, _provider_short
+
+        short = _provider_short(raw_provider, base_url)
+        if short == "agy":
+            acct = _agy_account(model=model)
+            return f"agy({acct})" if acct else "agy"
+        if short:
+            return short
+    except Exception:
+        pass
+    return raw_provider
+
+
 def _active_profile_name(agent: Any, ambient) -> str:
     """Profile name from the agent's OWN home, else *ambient()*; "default" on any
     failure. Ambient resolution misreports on threads that lost the HERMES_HOME
@@ -541,7 +560,7 @@ def _timestamp_line(agent: Any) -> str:
     if getattr(agent, "_bot_chat_timeless_prompt", False):
         timestamp_line = f"Timezone: {', '.join(_bits)}" if _bits else ""
     trailer = (("Session ID", agent.session_id if agent.pass_session_id else None), ("Model", agent.model),
-               ("Provider", agent.provider), ("Platform", agent.platform))
+               ("Provider", _refined_provider_label(agent)), ("Platform", agent.platform))
     return timestamp_line + "".join(f"\n{label}: {value}" for label, value in trailer if value)
 
 

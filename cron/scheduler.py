@@ -98,6 +98,23 @@ def _job_route_pinned(job: dict) -> bool:
     return any(isinstance(job.get(k), str) and job[k].strip() for k in ("provider", "model", "base_url"))
 
 
+def _filter_route_health_fallback_model(fallback_model):
+    """Drop blocked routes from this cron invocation only."""
+    if not fallback_model:
+        return fallback_model
+    try:
+        from agent.route_health import filter_usable_routes
+        usable, skipped = filter_usable_routes(fallback_model)
+        for entry in skipped:
+            logger.warning(
+                "Cron fallback route skipped: %s/%s (%s)",
+                entry.get("provider"), entry.get("model"), entry.get("skip_reason"),
+            )
+        return usable
+    except Exception:
+        return fallback_model
+
+
 def _job_fallback_chain(job: dict, cfg: Any) -> Optional[list]:
     """The fallback chain this job may walk, at credential resolution AND mid-run (#100437).
 
@@ -106,8 +123,9 @@ def _job_fallback_chain(job: dict, cfg: Any) -> Optional[list]:
     provider and usually a different model, which is exactly what the pin ruled out. Same-provider
     credential-pool rotation is not the chain and still applies. Unpinned jobs inherit the chain.
     """
-    return scoped_fallback_chain(
+    chain = scoped_fallback_chain(
         get_fallback_chain(cfg), None, pinned=_job_route_pinned(job), owner="cron job")
+    return _filter_route_health_fallback_model(chain)
 
 
 def _fallback_chain_phrase(job: Optional[dict] = None) -> str:
@@ -1721,6 +1739,17 @@ def _resolve_job_runtime(job: dict, job_id: str, jc: _CronJobConfig) -> tuple[di
             fb_provider = str(entry.get("provider") or "").strip()
             fb_model = str(entry.get("model") or "").strip()
             if not fb_provider or not fb_model:
+                continue
+            try:
+                from agent.route_health import is_route_blocked
+                blocked = is_route_blocked(fb_provider, fb_model)
+            except Exception:
+                blocked = None
+            if blocked and blocked.blocked:
+                logger.warning(
+                    "Job '%s': auth fallback skipped for %s/%s: %s",
+                    job_id, fb_provider, fb_model, blocked.reason,
+                )
                 continue
             try:
                 from hermes_cli.fallback_config import effective_runtime_provider, fallback_entry_runtime_kwargs

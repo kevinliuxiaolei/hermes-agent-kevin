@@ -873,8 +873,9 @@ def _resolve_provider_vision_default(provider: str) -> Optional[str]:
 
 
 # Main providers vision auto skips to the aggregator chain without a per-model check. kimi-coding-cn
-# (api.moonshot.cn) stays here only because its image support is unverified; the rest are gated per model.
-_PROVIDERS_WITHOUT_VISION: frozenset = frozenset({"kimi-coding-cn"})
+# (api.moonshot.cn) stays here only because its image support is unverified; external-process ACP
+# bridges (antigravity-acp, copilot-acp) only accept text prompts and must not run vision fallback.
+_PROVIDERS_WITHOUT_VISION: frozenset = frozenset({"kimi-coding-cn", "antigravity-acp", "copilot-acp"})
 
 # OpenRouter app attribution (always sent). `X-Title` is what the dashboard reads.
 _OR_HEADERS_BASE = {
@@ -4063,7 +4064,7 @@ def _try_main_agent_model_fallback(
     if not main_provider or not main_model or main_provider.lower() in {"auto", ""}:
         return None, None, ""
     if task == "vision" and (
-            main_provider in _PROVIDERS_WITHOUT_VISION or not _main_model_supports_vision(main_provider, main_model)):
+            main_provider.lower() in _PROVIDERS_WITHOUT_VISION or not _main_model_supports_vision(main_provider, main_model)):
         # Same capability gate as the auto-route (_vision_main_provider_client): handing an image to a
         # text-only main model turns a transient 429 into a guaranteed 400 (#108349).
         logger.info("Auxiliary vision: %s on %s — main agent provider %s accepts no image input, not falling back",
@@ -5363,7 +5364,7 @@ def _vision_main_provider_client(
             return None, None
         logger.info("Vision auto-detect: using main provider %s (%s)", main_provider, default_model or resolved_model or main_model)
         return sync_client, default_model
-    if main_provider in _PROVIDERS_WITHOUT_VISION:
+    if main_provider.lower() in _PROVIDERS_WITHOUT_VISION:
         logger.debug("Vision auto-detect: skipping main provider %s (no vision support) — falling through to aggregator chain", main_provider)
         return None, None
     if not _main_model_supports_vision(main_provider, vision_model):

@@ -1171,6 +1171,11 @@ class _ChildRun:
             )
         if diagnostic_path:
             _err += f" Diagnostic: {diagnostic_path}"
+        if is_timeout:
+            _err += (
+                " Do not re-delegate the same task to the same failing "
+                "child model; take over directly on the parent route."
+            )
         status = "timeout" if is_timeout else "error"
         _error_entry = {
             "task_index": task_index, "status": status, "summary": None, "error": _err, "exit_reason": status,

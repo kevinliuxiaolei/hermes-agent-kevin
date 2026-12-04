@@ -272,7 +272,7 @@ class GatewayTurnPersistenceMixin:
         display_reasoning = escape_code_fences_for_display(display_reasoning)
         return t("gateway.reasoning.block", reasoning=display_reasoning, response="").rstrip()
 
-    def _hmwa_runtime_footer_line(self, agent_result, source, _turn_seconds):
+    def _hmwa_runtime_footer_line(self, agent_result, source, _turn_seconds, session_key: Optional[str] = None):
         """Runtime-metadata footer for the FINAL message of the turn; off by default
         (display.runtime_footer.enabled=false). Never on a finite (`-z`, `chat -q`) turn: its reply is
         the printed answer itself."""
@@ -282,13 +282,32 @@ class GatewayTurnPersistenceMixin:
         if finite_turn_required() is True or not automatic_notices_allowed(source):
             return ""
         try:
-            from gateway.runtime_footer import build_footer_line as _bfl
+            from gateway.runtime_footer import _resolve_runtime_route, build_footer_line as _bfl
+            _user_cfg = _load_gateway_config()
+            _sess_ovr = self._session_model_override(session_key) if session_key else None
+            _f_intended_provider = None
+            _f_intended_base_url = None
+            if isinstance(_sess_ovr, dict):
+                _f_intended_provider = _sess_ovr.get("provider")
+                _f_intended_base_url = _sess_ovr.get("base_url")
+            if not _f_intended_provider and isinstance(_user_cfg, dict):
+                _mcfg = _user_cfg.get("model") or {}
+                if isinstance(_mcfg, dict):
+                    _f_intended_provider = _mcfg.get("provider")
+                    _f_intended_base_url = _f_intended_base_url or _mcfg.get("base_url")
+            _f_provider, _f_base_url = _resolve_runtime_route(
+                actual_provider=agent_result.get("provider"),
+                actual_base_url=agent_result.get("base_url"),
+                intended_provider=_f_intended_provider,
+                intended_base_url=_f_intended_base_url,
+            )
             return _bfl(
-                user_config=_load_gateway_config(),
+                user_config=_user_cfg,
                 platform_key=_platform_config_key(source.platform), model=agent_result.get("model"),
                 context_tokens=agent_result.get("last_prompt_tokens", 0) or 0,
                 context_length=agent_result.get("context_length") or None,
                 cwd=_terminal_scope_cwd(""), turn_seconds=_turn_seconds,
+                provider=_f_provider, base_url=_f_base_url,
                 requested_model=agent_result.get("requested_model"),
                 served_model=agent_result.get("served_model"),
             )

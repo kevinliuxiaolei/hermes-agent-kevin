@@ -19,7 +19,7 @@ from providers import get_provider_profile
 def _load_agy_client_cls():
     profile = get_provider_profile("antigravity-acp")
     assert profile is not None
-    return type(profile.create_client())
+    return type(profile.create_client(acp_command="agy_acp_bridge.py"))
 
 
 class _FakeACPProcess:

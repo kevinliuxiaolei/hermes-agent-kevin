@@ -11,10 +11,34 @@ def test_antigravity_acp_plugin_registration_and_context_length():
     profile = get_provider_profile("antigravity-acp")
     assert profile is not None
     assert profile.auth_type == "external_process"
+    assert profile.expose_in_picker is True
+    assert profile.base_url_env_var == "ANTIGRAVITY_ACP_BASE_URL"
     assert profile.supports_vision is False
     assert profile.get_model_context_length("gemini-4-hydrogen-high") == 1_000_000
+    assert profile.model_context_length("gemini-3.5-flash") == 1_000_000
     assert profile.get_model_context_length("claude-opus-5-5-high") == 200_000
     assert profile.resolve_runtime_model("gemini-4-neon-high") == "gemini-4-neon-high"
+
+
+def test_antigravity_acp_provider_normalization_and_static_detection(monkeypatch):
+    from hermes_cli.models import detect_provider_for_model, static_catalog
+    from hermes_cli.providers import normalize_provider
+
+    assert normalize_provider("agy") == "antigravity-acp"
+    assert normalize_provider("agy-acp") == "antigravity-acp"
+    assert "gemini-4-hydrogen-high" in static_catalog("antigravity-acp")
+    monkeypatch.setattr(
+        "hermes_cli.models_detect.provider_has_credentials",
+        lambda p: p == "antigravity-acp",
+    )
+    assert detect_provider_for_model("gemini-4-hydrogen-high", "openai-codex") == (
+        "antigravity-acp",
+        "gemini-4-hydrogen-high",
+    )
+    assert detect_provider_for_model("agy-gemini-flash-high-latest", "openai-codex") == (
+        "antigravity-acp",
+        "agy-gemini-flash-high-latest",
+    )
 
 
 def test_antigravity_acp_cache_only_catalog_and_latest_resolution(tmp_path, monkeypatch):

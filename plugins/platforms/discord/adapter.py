@@ -5606,7 +5606,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         def _build(_channel):
             try:
                 from hermes_cli.providers import get_label
-                provider_label = get_label(current_provider)
+                provider_label = get_label(current_provider, model=current_model)
             except Exception:
                 provider_label = current_provider
             embed = discord.Embed(
@@ -6309,6 +6309,16 @@ def _define_discord_view_classes() -> None:
             self._pending_expensive_model: str = ""
             self._build_provider_select()
 
+        def _runtime_provider_slug(self) -> str:
+            """Return the concrete provider slug for the currently selected picker row."""
+            provider = next(
+                (p for p in self.providers if p.get("slug") == self._selected_provider),
+                None,
+            )
+            if provider and provider.get("provider_slug"):
+                return str(provider["provider_slug"])
+            return self._selected_provider
+
         def _add_button(self, label: str, style, custom_id: str, callback) -> None:
             btn = discord.ui.Button(label=label, style=style, custom_id=custom_id)
             btn.callback = callback
@@ -6361,10 +6371,19 @@ def _define_discord_view_classes() -> None:
             ][: _DISCORD_SELECT_MAX_ROWS - 2]
             placeholder_base = t("platform.discord.picker.model_placeholder", provider=provider.get("name", provider_slug))
             from hermes_cli.model_picker_usage import picker_row_suffix
+            try:
+                from plugins.platforms.telegram.adapter import TelegramAdapter as _TelegramPickerLabels
+            except Exception:
+                _TelegramPickerLabels = None
             for idx, chunk in enumerate(chunks):
                 options = [
                     discord.SelectOption(
-                        label=_truncate_discord_component_text(model_id.split("/")[-1], _DISCORD_SELECT_FIELD_LIMIT),
+                        label=_truncate_discord_component_text(
+                            _TelegramPickerLabels._display_model_label(model_id)
+                            if _TelegramPickerLabels is not None
+                            else model_id.split("/")[-1],
+                            _DISCORD_SELECT_FIELD_LIMIT,
+                        ),
                         value=_truncate_discord_component_text(model_id, _DISCORD_SELECT_FIELD_LIMIT),
                         # Usage-window plans: "3×" / "Free" (empty for every other account).
                         description=(_truncate_discord_component_text(suffix, _DISCORD_SELECT_FIELD_LIMIT)
@@ -6390,7 +6409,7 @@ def _define_discord_view_classes() -> None:
             try:
                 from hermes_cli.model_selection_guards import combined_selection_warning
                 # Pricing lookup can hit models.dev on a cache miss — keep it off the event loop.
-                return await asyncio.to_thread(combined_selection_warning, model_id, provider=self._selected_provider)
+                return await asyncio.to_thread(combined_selection_warning, model_id, provider=self._runtime_provider_slug())
             except Exception:
                 return None
 
@@ -6426,7 +6445,7 @@ def _define_discord_view_classes() -> None:
                 interaction, t("platform.discord.picker.switching", model=model_id),
                 title=t("platform.discord.picker.switching_title"), view=None)
             try:
-                result_text = await self.on_model_selected(str(interaction.channel_id), model_id, self._selected_provider)
+                result_text = await self.on_model_selected(str(interaction.channel_id), model_id, self._runtime_provider_slug())
             except Exception as exc:
                 result_text = t("platform.discord.picker.switch_error", error=str(exc))
             await interaction.edit_original_response(
@@ -6459,7 +6478,7 @@ def _define_discord_view_classes() -> None:
             self._build_provider_select()
             try:
                 from hermes_cli.providers import get_label
-                provider_label = get_label(self.current_provider)
+                provider_label = get_label(self.current_provider, model=self.current_model)
             except Exception:
                 provider_label = self.current_provider
             await self._edit(

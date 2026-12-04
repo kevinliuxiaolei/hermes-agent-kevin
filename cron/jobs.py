@@ -368,15 +368,48 @@ def _fire_job_lock(job_id: str):
         lock_fd = None
         acquired = False
         try:
-            lock_fd = open(lock_path, "a+", encoding="utf-8")
-            lock_fd.seek(0)
-            result = _acquire_flock(lock_fd, _JOBS_LOCK_TIMEOUT_SECONDS)
-            if result is None:  # pragma: no cover - supported platforms provide one backend
-                logger.error("No cross-process lock backend for cron fire fence")
-            elif not result:
-                logger.error("Timed out waiting for fire fence %s; failing closed", lock_path)
-            acquired = bool(result)
+            if fcntl is not None:
+                deadline = time.monotonic() + _JOBS_LOCK_TIMEOUT_SECONDS
+                while True:
+                    candidate_fd = open(lock_path, "a+", encoding="utf-8")
+                    candidate_fd.seek(0)
+                    try:
+                        fcntl.flock(candidate_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except (OSError, IOError):
+                        candidate_fd.close()
+                        if time.monotonic() >= deadline:
+                            logger.error("Timed out waiting for fire fence %s; failing closed", lock_path)
+                            break
+                        time.sleep(0.1)
+                        continue
+                    try:
+                        if os.fstat(candidate_fd.fileno()).st_ino == os.stat(lock_path).st_ino:
+                            lock_fd = candidate_fd
+                            acquired = True
+                            break
+                    except FileNotFoundError:
+                        pass
+                    try:
+                        fcntl.flock(candidate_fd, fcntl.LOCK_UN)
+                    except (OSError, IOError):
+                        pass
+                    candidate_fd.close()
+            else:
+                lock_fd = open(lock_path, "a+", encoding="utf-8")
+                lock_fd.seek(0)
+                result = _acquire_flock(lock_fd, _JOBS_LOCK_TIMEOUT_SECONDS)
+                if result is None:  # pragma: no cover - supported platforms provide one backend
+                    logger.error("No cross-process lock backend for cron fire fence")
+                elif not result:
+                    logger.error("Timed out waiting for fire fence %s; failing closed", lock_path)
+                acquired = bool(result)
         except OSError as exc:
+            if lock_fd is not None:
+                try:
+                    lock_fd.close()
+                except OSError:
+                    pass
+                lock_fd = None
             logger.error("Cron fire fence unavailable for %s: %s", job_id, exc)
 
         held_locks[lock_key] = acquired
@@ -386,6 +419,12 @@ def _fire_job_lock(job_id: str):
             held_locks.pop(lock_key, None)
             if lock_fd is not None:
                 if acquired:
+                    if fcntl is not None:
+                        try:
+                            if os.fstat(lock_fd.fileno()).st_ino == os.stat(lock_path).st_ino:
+                                lock_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
                     _release_flock(lock_fd)
                 else:
                     lock_fd.close()

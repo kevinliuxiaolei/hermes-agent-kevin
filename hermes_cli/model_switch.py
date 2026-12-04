@@ -1440,7 +1440,7 @@ def _route_from_model_input(st: _Switch) -> Optional[ModelSwitchResult]:
 
 
 def _switch_provider_label(st: _Switch) -> str:
-    label = get_label(st.target_provider)
+    label = get_label(st.target_provider, model=st.new_model)
     if st.target_provider == "custom" and st.current_base_url:
         label = "Custom endpoint"
     if st.target_provider.startswith("custom:"):

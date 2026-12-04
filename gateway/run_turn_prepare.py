@@ -182,7 +182,7 @@ def _log_missing_session_override(runner, skey, model) -> None:
 
 def _session_override_snapshot(override: dict) -> dict:
     runtime = {key: override.get(key) for key in (
-        "provider", "requested_provider", "api_key", "base_url", "api_mode",
+        "provider", "requested_provider", "api_key", "base_url", "api_mode", "command", "args",
         "max_tokens", "credential_pool", "request_overrides", "capabilities",
     )}
     runtime["capabilities"] = dict(runtime["capabilities"] or {})

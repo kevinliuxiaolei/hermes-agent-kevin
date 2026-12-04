@@ -545,10 +545,28 @@ def _resolve_child_fallback_chain(parent_agent, routing_cfg: Any, pinned: bool) 
     disables fallback either way. Malformed entries are dropped by the canonical normalizer.
     Same rule as a pinned cron job (``cron/scheduler.py::_job_fallback_chain``).
     """
-    return scoped_fallback_chain(
+    entries = scoped_fallback_chain(
         getattr(parent_agent, "_fallback_chain", None),
         routing_cfg.get("fallback_providers") if isinstance(routing_cfg, dict) else None,
         pinned=pinned, owner="delegation")
+    if not entries:
+        return None
+    try:
+        from agent.route_health import filter_usable_routes
+        usable, skipped = filter_usable_routes(entries)
+        if usable or skipped:
+            entries = usable
+    except Exception:
+        pass
+    max_fb = routing_cfg.get("max_fallback_candidates", 2) if isinstance(routing_cfg, dict) else 2
+    if not isinstance(max_fb, bool):
+        try:
+            limit = int(max_fb)
+            if limit > 0:
+                entries = entries[:limit]
+        except (TypeError, ValueError):
+            pass
+    return entries or None
 
 
 class ResolvedReasoning(NamedTuple):
@@ -672,4 +690,11 @@ def _resolve_child_runtime(
     child_max_tokens = getattr(parent_agent, "max_tokens", None)
     if isinstance(child_max_tokens, int):
         kwargs["max_tokens"] = child_max_tokens
+    _child_timeout_cap = _get_child_timeout()
+    if _child_timeout_cap is not None and _child_timeout_cap > 0:
+        _parent_budget = getattr(parent_agent, "run_budget_seconds", None)
+        if isinstance(_parent_budget, (int, float)) and _parent_budget > 0:
+            kwargs["run_budget_seconds"] = min(float(_child_timeout_cap), float(_parent_budget))
+        else:
+            kwargs["run_budget_seconds"] = float(_child_timeout_cap)
     return kwargs

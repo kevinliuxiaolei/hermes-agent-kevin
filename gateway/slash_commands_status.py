@@ -348,7 +348,24 @@ class GatewayStatusCommandsMixin:
                   t("gateway.status.last_activity", timestamp=fields["last_activity"])]
         fallback = _fallback_suffix(status_agent, fields["model"])
         if fields["model"] and fields["provider"]:
-            lines.append(t("gateway.status.model_provider", model=fields["model"], provider=fields["provider"]) + fallback)
+            _prov_short = fields["provider"]
+            try:
+                from gateway.runtime_footer import _agy_account, _provider_short
+                _status_url = (
+                    (getattr(status_agent, "base_url", None) if status_agent else None)
+                    or route.get("base_url")
+                    or persisted_route.get("billing_base_url")
+                    or ""
+                )
+                _short = _provider_short(_prov_short, _status_url)
+                if _short == "agy":
+                    _acct = _agy_account(model=fields["model"])
+                    _prov_short = f"agy({_acct})" if _acct else "agy"
+                elif _short:
+                    _prov_short = _short
+            except Exception:
+                pass
+            lines.append(t("gateway.status.model_provider", model=fields["model"], provider=_prov_short) + fallback)
         elif fields["model"]:
             lines.append(t("gateway.status.model", model=fields["model"]) + fallback)
         from agent.context_breakdown import context_display_source

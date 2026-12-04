@@ -66,7 +66,52 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     # `sc stop`) presuppose a service install this guard has no evidence of and stay uncovered.
     r"|(?:\b(?:p?kill|taskkill|stop-process)\b[^\n]*\bhermes\b[^\n]*\bgateway)"
     r"|(?:\b(?:p?kill|taskkill|stop-process)\b[^\n]*\bgateway\b[^\n]*\bhermes)"
+    r"|(?:hermes[_-]release\.sh\s+(?:prepare|promote|rollback)\b)"
 )
+
+# Helper scripts that can terminate or restart the shared Gateway even when the
+# lifecycle command is hidden behind Python/subprocess or systemd-run.
+_GATEWAY_RESTART_HELPER_BASENAMES = frozenset(
+    {
+        "gateway_restart_at.sh",
+        "safe_gateway_restart.sh",
+        "restart_1230.sh",
+        "restart_gateway_with_notice.py",
+    }
+)
+_GATEWAY_RESTART_HELPER_NAME_RE = re.compile(
+    r"(?i)(?<![\w.-])(?:gateway_restart_at|safe_gateway_restart|restart_1230|restart_gateway_with_notice)\.(?:sh|py)\b"
+)
+_GATEWAY_RESTART_PYTHON_WRAPPER_RE = re.compile(
+    r"(?is)\b(?:subprocess\.(?:run|Popen|call|check_call|check_output)|"
+    r"os\.(?:system|popen|exec[a-z0-9_]*)|"
+    r"asyncio\.(?:create_subprocess_exec|create_subprocess_shell))\s*\([^;\n]*?"
+    r"(?:gateway_restart_at|safe_gateway_restart|restart_1230|restart_gateway_with_notice)\.(?:sh|py)\b"
+)
+
+
+def _contains_gateway_restart_helper_invocation(command: str) -> bool:
+    """Return True when *command* executes a known Gateway restart helper."""
+    if not command or not _GATEWAY_RESTART_HELPER_NAME_RE.search(command):
+        return False
+
+    normalized = _SHELL_LINE_CONTINUATION.sub(" ", command)
+    wrapper_names = {"bash", "sh", "dash", "ksh", "zsh", "python", "python3", "env", "sudo", "systemd-run"}
+    for segment in _iter_command_segments(normalized):
+        token_names = [Path(token.strip("\"'")).name for token in segment]
+        helper_indexes = [
+            index
+            for index, token_name in enumerate(token_names)
+            if token_name in _GATEWAY_RESTART_HELPER_BASENAMES
+        ]
+        if not helper_indexes:
+            continue
+        if helper_indexes[0] == 0 or any(
+            name in wrapper_names for name in token_names[: helper_indexes[-1]]
+        ):
+            return True
+
+    return bool(_GATEWAY_RESTART_PYTHON_WRAPPER_RE.search(normalized))
 
 # Branch E: process killers whose TARGET is the interpreter image hosting the gateway. A supervised
 # gateway is literally `python.exe` / `python3.12` (`python -m hermes_cli.main gateway run`), so
@@ -1455,7 +1500,7 @@ def _contains_unsafe_gateway_action(
             charge=charge, gateway_pid=gateway_pid,
         )
 
-    if _direct_lifecycle_scan(command) or (
+    if _contains_gateway_restart_helper_invocation(command) or _direct_lifecycle_scan(command) or (
         executed and gateway_pid is not None
         and _targets_gateway_pid(command, gateway_pid, depth=depth, rescan=lambda text: recurse(text, cwd, True))
     ):
@@ -1568,7 +1613,7 @@ def scan_gateway_lifecycle(
             exc_info=True,
         )
         try:
-            return _direct_lifecycle_scan(command) or (
+            return _contains_gateway_restart_helper_invocation(command) or _direct_lifecycle_scan(command) or (
                 gateway_pid is not None and _targets_gateway_pid(command, gateway_pid)
             ), None
         except Exception:

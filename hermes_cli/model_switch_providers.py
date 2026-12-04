@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import http.client
 import os
+import re
 import time
 import threading as _threading
 from dataclasses import dataclass, field
@@ -1437,7 +1438,97 @@ def list_picker_providers(
 
     drop_unofferable_model_ids(filtered)
     _attach_window_model_notes(filtered)
-    return filtered
+
+    # Overlay quick picker: collapse to Codex / Gemini / Claude when configured.
+    by_slug = {str(row.get("slug") or "").strip().lower(): row for row in filtered}
+    if not any(slug in by_slug for slug in ("openai-codex", "antigravity-acp")):
+        return filtered
+
+    quick: List[dict] = []
+
+    def _view(
+        provider_slug: str,
+        name: str,
+        models: list[str] | None = None,
+        *,
+        public_slug: str | None = None,
+    ) -> None:
+        source = by_slug.get(provider_slug)
+        if source is None:
+            return
+        row = dict(source)
+        row["name"] = name
+        row["provider_slug"] = provider_slug
+        row["slug"] = public_slug or provider_slug
+        if models is not None:
+            available = {str(m).lower(): str(m) for m in source.get("models") or []}
+            selected = [available[m.lower()] for m in models if m.lower() in available]
+            row["models"] = selected
+            row["total_models"] = len(selected)
+        if models is not None and source.get("is_current"):
+            row["is_current"] = str(current_model or "").lower() in {
+                str(model).lower() for model in row.get("models") or []
+            }
+        quick.append(row)
+
+    _view("openai-codex", "Codex")
+    agy = by_slug.get("antigravity-acp")
+    agy_models: list[str] = []
+    if agy is not None:
+        agy_models = [str(m) for m in agy.get("models") or []]
+        try:
+            from hermes_cli.models import provider_model_ids
+
+            seen_agy = {m.lower() for m in agy_models}
+            for model_id in provider_model_ids("antigravity-acp"):
+                model_id = str(model_id)
+                if model_id.lower() not in seen_agy:
+                    agy_models.append(model_id)
+                    seen_agy.add(model_id.lower())
+        except Exception:
+            pass
+        agy = dict(agy)
+        agy["models"] = agy_models
+        agy["total_models"] = len(agy_models)
+        by_slug["antigravity-acp"] = agy
+        gemini_curated = [
+            "agy-gemini-flash-high-latest",
+            "gemini-pro-orchestrator-neon",
+            "gemini-pro-orchestrator",
+            "gemini-pro-orchestrator-argon",
+            "gemini-4-neon-high",
+            "gemini-4-hydrogen-high",
+            "gemini-4-argon-high",
+        ]
+        gemini_models = list(gemini_curated)
+        seen_gemini = {m.lower() for m in gemini_models}
+        for model_id in agy_models:
+            low = model_id.lower()
+            if low not in seen_gemini and (
+                re.fullmatch(r"gemini-(?:[4-9]|\d{2,})-[a-z0-9-]+-high", low)
+                or re.fullmatch(r"gemini-pro-orchestrator(?:-[a-z0-9-]+)?", low)
+            ):
+                gemini_models.append(model_id)
+                seen_gemini.add(low)
+        _view("antigravity-acp", "Gemini", gemini_models, public_slug="agy-gemini")
+    if agy is not None:
+        claude_curated = [
+            "claude-opus-5-5-high",
+            "claude-sonnet-5-5-high",
+            "claude-opus-4-6-thinking",
+            "claude-sonnet-4-6",
+        ]
+        claude_models = list(claude_curated)
+        seen_claude = {m.lower() for m in claude_models}
+        for model_id in agy_models:
+            low = model_id.lower()
+            if low not in seen_claude and re.fullmatch(
+                r"claude-(?:opus|sonnet)-(?:[5-9]|\d{2,})(?:-\d+)*-high", low
+            ):
+                claude_models.append(model_id)
+                seen_claude.add(low)
+        _view("antigravity-acp", "Claude", claude_models, public_slug="agy-oss-claude")
+    return quick
 
 
 def _attach_window_model_notes(providers: list[dict]) -> None:

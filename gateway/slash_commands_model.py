@@ -134,7 +134,8 @@ def _model_provider_listing_lines(providers) -> list[str]:
     lines: list[str] = []
     for p in providers:
         tag = t("gateway.model.current_tag") if p["is_current"] else ""
-        lines.append(f"**{p['name']}** `--provider {p['slug']}`{tag}:")
+        runtime_slug = p.get("provider_slug") or p["slug"]
+        lines.append(f"**{p['name']}** `--provider {runtime_slug}`{tag}:")
         if p["models"]:
             shown = p["models"][:_TEXT_LISTING_MODELS]  # uncapped rows arrive full; this is a preview
             model_strs = ", ".join(f"`{m}`" for m in shown)
@@ -515,7 +516,7 @@ class GatewayModelCommandsMixin:
         self, event: MessageEvent, ctx: _ModelSwitchContext, profile_home
     ) -> Optional[str]:
         """``/model`` with no args: interactive picker where supported, else the text list."""
-        from hermes_cli.model_switch import list_authenticated_providers
+        from hermes_cli.model_switch_providers import list_picker_providers
         from hermes_cli.providers import get_label
 
         # Unset, empty or ``auto`` ``model.provider``: ``ctx.current_provider`` holds a placeholder
@@ -552,9 +553,11 @@ class GatewayModelCommandsMixin:
                 return None  # Picker sent — adapter handles the response
 
         lines = [t("gateway.model.current_label", model=ctx.current_model or t("gateway.shared.unknown_value"),
-                   provider=get_label(display_provider)), ""]
+                   provider=get_label(display_provider, model=ctx.current_model)), ""]
         try:  # off-loop: listing still reads config/disk cache synchronously (#41289)
-            providers = await asyncio.to_thread(list_authenticated_providers, max_models=_TEXT_LISTING_MODELS, **listing_kwargs)
+            providers = await asyncio.to_thread(
+                list_picker_providers, include_moa=True, max_models=_TEXT_LISTING_MODELS, **listing_kwargs
+            )
             lines.extend(_model_provider_listing_lines(providers))
         except Exception:
             pass

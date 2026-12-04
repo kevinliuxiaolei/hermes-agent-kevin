@@ -350,13 +350,23 @@ def _plugin_profile_pdef(name: str) -> Optional[ProviderDef]:
                        auth_type=prof.auth_type or "api_key", source="plugin-profile")
 
 
-def get_label(provider_id: str) -> str:
+def get_label(provider_id: str, model: Optional[str] = None) -> str:
     """Human-readable display name: label override, else models.dev name, else the id."""
     canonical = normalize_provider(provider_id)
     if canonical in _LABEL_OVERRIDES:
-        return _LABEL_OVERRIDES[canonical]
-    pdef = get_provider(canonical)
-    return pdef.name if pdef else canonical
+        label = _LABEL_OVERRIDES[canonical]
+    else:
+        pdef = get_provider(canonical)
+        label = pdef.name if pdef else canonical
+    if canonical == "antigravity-acp":
+        try:
+            from gateway.runtime_footer import _agy_account
+            account = _agy_account(model=model)
+            if account:
+                label = f"{label}（{account}）"
+        except Exception:
+            pass
+    return label
 
 
 def is_aggregator(provider: str) -> bool:

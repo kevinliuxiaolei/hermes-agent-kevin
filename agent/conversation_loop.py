@@ -928,7 +928,7 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
             agent.session_id, getattr(agent, "model", "") or "", getattr(agent, "provider", "") or "",
         )
 
-    if conversation_history and stored_state in ("null", "empty"):
+    if conversation_history and stored_state == "empty":
         # Continuing session with an unusable stored prompt: every turn now rebuilds
         # and the prefix cache misses every time.
         logger.warning(
@@ -936,6 +936,12 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
             "cache will miss until the rebuild persists. Investigate the previous turn's "
             "update_system_prompt write path.",
             agent.session_id, stored_state,
+        )
+    elif conversation_history and stored_state == "null":
+        logger.info(
+            "Stored system prompt for session %s is null (legacy or post-/model reset); "
+            "rebuilding from scratch this turn.",
+            agent.session_id,
         )
 
     # First turn of a new session (or recovering from a broken stored prompt). Rebuilding an
@@ -996,6 +1002,14 @@ def _stored_prompt_matches_runtime(agent, prompt: str) -> bool:
         stored = identity_line_value(prompt, label)
         current = str(getattr(agent, attr, "") or "").strip()
         if stored and stored != current:
+            if label == "Provider":
+                try:
+                    from agent.system_prompt import _refined_provider_label
+                    refined = str(_refined_provider_label(agent) or "").strip()
+                    if refined and stored == refined:
+                        continue
+                except Exception:
+                    pass
             return False
     # A prompt stamped for another session (a /branch child copies its parent's bytes) must not
     # tell the model a foreign Session ID.  Checked only when the trailer is on: with it off, a

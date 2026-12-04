@@ -5468,3 +5468,19 @@ class TestPreserveNamedCustomProviderWithBaseUrl:
             )
 
         assert resolved_provider == "xai-oauth"
+
+
+@pytest.mark.parametrize("provider", ["antigravity-acp", "copilot-acp"])
+def test_external_process_providers_blocked_from_vision_main_agent_fallback(provider, monkeypatch):
+    import agent.auxiliary_client as ac
+
+    monkeypatch.setattr(ac, "_read_main_provider", lambda: provider)
+    monkeypatch.setattr(ac, "_read_main_model", lambda: "gemini-4-hydrogen-high")
+
+    client, model, base_url = ac._try_main_agent_model_fallback(
+        failed_provider="auxiliary-vision",
+        task="vision",
+        reason="vision fallback",
+        failed_model="vision-model",
+    )
+    assert (client, model, base_url) == (None, None, "")

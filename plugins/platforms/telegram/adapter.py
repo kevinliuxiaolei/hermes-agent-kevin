@@ -3908,7 +3908,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         try:
             from hermes_cli.providers import get_label
         except ImportError:
-            def get_label(slug):
+            def get_label(slug, model=None):
                 return slug
         return get_label
 
@@ -3916,19 +3916,27 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self, chat_id: str, providers: list, current_model: str, current_provider: str, session_key: str,
         on_model_selected, metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Send an inline-keyboard model picker: provider → model drill-down, edited in place."""
+        thread_id = metadata.get("thread_id") if metadata else None
+
         def build():
             keyboard, provider_page_info = self._build_provider_keyboard(providers, 0)
             text = self.format_message(
-                self._provider_list_text(current_model, self._provider_get_label()(current_provider), provider_page_info)
+                self._provider_list_text(
+                    current_model,
+                    self._provider_get_label()(current_provider, model=current_model),
+                    provider_page_info,
+                )
             )
 
             def _remember(msg):
-                self._model_picker_state[str(chat_id)] = {
-                    "msg_id": msg.message_id, "providers": providers, "session_key": session_key, "on_model_selected": on_model_selected,
-                    "current_model": current_model, "current_provider": current_provider, "provider_page": 0}
+                state_key = self._model_picker_state_key(chat_id, thread_id, msg.message_id)
+                self._model_picker_state[state_key] = {
+                    "msg_id": msg.message_id, "providers": providers, "session_key": session_key,
+                    "on_model_selected": on_model_selected, "current_model": current_model,
+                    "current_provider": current_provider, "provider_page": 0}
             return text, keyboard, _remember
         return await self._send_prompt(
-            "send_model_picker", chat_id, metadata, build, thread_id=metadata.get("thread_id") if metadata else None,
+            "send_model_picker", chat_id, metadata, build, thread_id=thread_id,
             reply_to_mode=self._reply_to_mode)
 
     _PROVIDER_PAGE_SIZE = 10
@@ -3992,6 +4000,43 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     _MODEL_PAGE_SIZE = 8
 
     @staticmethod
+    def _model_picker_state_key(
+        chat_id: Any, thread_id: Any = None, message_id: Any = None,
+    ) -> str:
+        return (
+            f"{chat_id}:{'' if thread_id in (None, '') else thread_id}:"
+            f"{'' if message_id in (None, '') else message_id}"
+        )
+
+    def _resolve_model_picker_state(self, query, chat_id: str) -> tuple[str, Optional[dict]]:
+        query_message = getattr(query, "message", None)
+        query_thread_id = getattr(query_message, "message_thread_id", None)
+        query_message_id = getattr(query_message, "message_id", None)
+        state_key = self._model_picker_state_key(chat_id, query_thread_id, query_message_id)
+        state = self._model_picker_state.get(state_key)
+        if not state and query_message_id not in (None, ""):
+            matches = [
+                (key, value)
+                for key, value in self._model_picker_state.items()
+                if key.startswith(f"{chat_id}:") and key.endswith(f":{query_message_id}")
+            ]
+            if len(matches) == 1:
+                state_key, state = matches[0]
+        if not state and chat_id in self._model_picker_state:
+            # Backward compatibility for unit tests / callers keyed only by chat_id.
+            legacy = self._model_picker_state.get(chat_id)
+            if isinstance(legacy, dict):
+                legacy_msg_id = legacy.get("msg_id")
+                if (
+                    not isinstance(query_message_id, (int, str))
+                    or query_message_id == ""
+                    or legacy_msg_id in (None, "")
+                    or str(legacy_msg_id) == str(query_message_id)
+                ):
+                    state_key, state = chat_id, legacy
+        return state_key, state
+
+    @staticmethod
     def _provider_button(p: dict) -> InlineKeyboardButton:
         count = p.get("total_models", len(p.get("models", [])))
         label = f"{p['name']} ({count})"
@@ -4048,13 +4093,144 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         page_buttons, page_meta = self._format_choice_page(buttons, page, self._PROVIDER_PAGE_SIZE)
         return self._paged_keyboard(page_buttons, page_meta, "mpv", [InlineKeyboardButton(t("platform.telegram.picker.cancel"), callback_data="mx")])
 
-    def _build_model_keyboard(self, models: list, page: int, provider: Optional[dict] = None) -> tuple:
-        """Build paginated model buttons. Returns (keyboard, page_info_text). Window plans: each button
-        carries the plan chip (``model-b · 3×``) from the provider row; other accounts are unchanged."""
+    _MODEL_DISPLAY_LABELS: dict[str, str] = {
+        # AGY Gemini
+        "agy-gemini-flash-high-latest": "Flash",
+        "agy-gemini-flash-medium-latest": "Flash Med",
+        "agy-gemini-flash-low-latest": "Flash Low",
+        "agy-gemini-flash-lite-latest": "Flash Lite",
+        "agy-gemini-pro-high-latest": "Pro",
+        "gemini-4-neon-high": "4n Neon",
+        "gemini-4-neon-xhigh": "4n XH",
+        "gemini-4-neon-medium": "4n Med",
+        "gemini-4-neon-low": "4n Low",
+        "gemini-4-hydrogen-high": "4h Hydrogen",
+        "gemini-4-hydrogen-xhigh": "4h XH",
+        "gemini-4-hydrogen-medium": "4h Med",
+        "gemini-4-hydrogen-low": "4h Low",
+        "gemini-4-argon-high": "4a Argon",
+        "gemini-4-argon-medium": "4a Med",
+        "gemini-4-argon-low": "4a Low",
+        "gemini-4-carbon-high": "4c Carbon",
+        "gemini-4-carbon-medium": "4c Med",
+        "gemini-4-carbon-low": "4c Low",
+        "gemini-pro-orchestrator-neon": "o4n Neon",
+        "gemini-pro-orchestrator": "o4c Carbon",
+        "gemini-pro-orchestrator-argon": "o4a Argon",
+        "gemini-pro-orchestrator-g1-pro": "o4a Argon",
+        "o4n": "o4n Neon",
+        "o4c": "o4c Carbon",
+        "o4a": "o4a Argon",
+        "4n": "4n Neon",
+        "4h": "4h Hydrogen",
+        "4a": "4a Argon",
+        "4c": "4c Carbon",
+        # Claude
+        "claude-sonnet-5-5-high": "Sonnet 5.5",
+        "claude-opus-5-5-high": "Opus 5.5",
+        "claude-sonnet-4-6": "Sonnet 4.6",
+        "claude-opus-4-6-thinking": "Opus 4.6",
+        "gpt-oss-120b-medium": "OSS 120B",
+        # Codex
+        "gpt-5.6-sol": "5.6 Sol",
+        "gpt-5.6-sol-900k": "5.6 Sol 900k",
+        "gpt-5.6-terra": "5.6 Terra",
+        "gpt-5.6-terra-900k": "5.6 Terra 900k",
+        "gpt-5.6-luna": "5.6 Luna",
+        "gpt-5.6-luna-900k": "5.6 Luna 900k",
+        "gpt-5.5": "GPT 5.5",
+        "gpt-5.4": "GPT 5.4",
+        "gpt-5.4-900k": "5.4 900k",
+        "gpt-5.4-mini": "5.4 Mini",
+    }
+
+    @staticmethod
+    def _display_model_label(model_id: str) -> str:
+        """Return a concise, clean label for display in interactive pickers."""
+        key = str(model_id).strip().lower()
+        if key in TelegramAdapter._MODEL_DISPLAY_LABELS:
+            return TelegramAdapter._MODEL_DISPLAY_LABELS[key]
+        if key.startswith("agy-gemini-") and key.endswith("-latest"):
+            core = key[len("agy-gemini-") : -len("-latest")]
+            label = core.replace("-", " ").title().replace(" Medium", " Med")
+            if label.endswith(" High"):
+                label = label[:-len(" High")]
+            return label
+        import re as _re
+        orch_match = _re.fullmatch(r"gemini-pro-orchestrator-([a-z0-9-]+)", key)
+        if orch_match:
+            return f"Orch {orch_match.group(1).replace('-', ' ').title()}"
+        g_match = _re.fullmatch(r"gemini-(\d+)-([a-z0-9]+)-(low|medium|high|xhigh)", key)
+        if g_match:
+            ver, codename, effort = g_match.groups()
+            base = f"{ver} {codename.title()}"
+            suffix = {"high": "", "xhigh": " XH", "medium": " Med", "low": " Low"}[effort]
+            return f"{base}{suffix}"
+        c_match = _re.fullmatch(
+            r"claude-(opus|sonnet|haiku)-(\d+)-(\d+)(?:-(low|medium|high|xhigh|thinking))?",
+            key,
+        )
+        if c_match:
+            family, major, minor, effort = c_match.groups()
+            base = f"{family.title()} {major}.{minor}"
+            suffix = {
+                None: "",
+                "high": "",
+                "thinking": "",
+                "xhigh": " XH",
+                "medium": " Med",
+                "low": " Low",
+            }[effort]
+            return f"{base}{suffix}"
+        gpt_named = _re.fullmatch(r"gpt-(\d+(?:\.\d+)?)-([a-z0-9]+)(?:-(\d+k))?", key)
+        if gpt_named:
+            ver, codename, ctx = gpt_named.groups()
+            return f"{ver} {codename.title()} {ctx}" if ctx else f"{ver} {codename.title()}"
+        gpt_num = _re.fullmatch(r"gpt-(\d+(?:\.\d+)?)(?:-(\d+k))?", key)
+        if gpt_num:
+            ver, ctx = gpt_num.groups()
+            return f"{ver} {ctx}" if ctx else f"GPT {ver}"
+        short = model_id.split("/")[-1] if "/" in model_id else model_id
+        if len(short) > 20:
+            short = short[:17] + "..."
+        return short
+
+    @staticmethod
+    def _is_curated_short_label_provider(provider: Optional[dict]) -> bool:
+        """True for overlay quick-picker routes (Codex / AGY) whose models use concise aliases."""
+        if not isinstance(provider, dict):
+            return False
+        slug = str(provider.get("provider_slug") or provider.get("slug") or "").strip().lower()
+        return slug in {"antigravity-acp", "openai-codex", "agy-gemini", "agy-oss-claude"}
+
+    def _build_model_keyboard(
+        self, models: list, page: int, provider: Optional[dict] = None, current_model: str = ""
+    ) -> tuple:
+        """Build paginated model buttons. Returns (keyboard, page_info_text)."""
         from hermes_cli.model_picker_usage import picker_row_suffix
         page_models, page_meta = self._format_choice_page(models, page, self._MODEL_PAGE_SIZE)
+        cur_norm = str(current_model or "").strip().lower()
+        use_short = provider is None or self._is_curated_short_label_provider(provider)
+        if use_short:
+            buttons: list = []
+            for i, model_id in enumerate(page_models):
+                abs_idx = page_meta["start"] + i
+                label = self._display_model_label(str(model_id))
+                suffix = picker_row_suffix(provider, str(model_id)) if provider else ""
+                if suffix:
+                    label = f"{label} · {suffix}"
+                if cur_norm and str(model_id).strip().lower() == cur_norm:
+                    label = f"✓ {label}"
+                buttons.append(InlineKeyboardButton(label, callback_data=f"mm:{abs_idx}"))
+            return self._paged_keyboard(buttons, page_meta, "mg", self._picker_back_cancel_row(), columns=2)
         labels = model_button_labels([str(m) for m in models], lambda m: picker_row_suffix(provider, m))
-        buttons = [InlineKeyboardButton(labels[page_meta["start"] + i], callback_data=f"mm:{page_meta['start'] + i}") for i in range(len(page_models))]
+        buttons = []
+        for i, model_id in enumerate(page_models):
+            abs_idx = page_meta["start"] + i
+            label = labels[abs_idx]
+            if cur_norm and str(model_id).strip().lower() == cur_norm:
+                label = f"✓ {label}"
+            buttons.append(InlineKeyboardButton(label, callback_data=f"mm:{abs_idx}"))
         return self._paged_keyboard(buttons, page_meta, "mg", self._picker_back_cancel_row(), columns=1)
 
     async def _picker_edit(self, query, text_md: str, keyboard, *, toast: Optional[str] = None) -> None:
@@ -4073,7 +4249,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         pname = state.get("selected_provider_name", "")
         provider_slug = state.get("selected_provider", "")
         provider = next((p for p in state["providers"] if p["slug"] == provider_slug), None)
-        keyboard, page_info = self._build_model_keyboard(models, page, provider)
+        is_current_provider = (
+            str(state.get("selected_runtime_provider") or provider_slug or "").strip().lower()
+            == str(state.get("current_provider") or "").strip().lower()
+        )
+        keyboard, page_info = self._build_model_keyboard(
+            models, page, provider,
+            current_model=state.get("current_model", "") if is_current_provider else "",
+        )
         total = provider.get("total_models", len(models)) if provider else len(models)
         shown = len(models)
         extra = f"\n*{t('platform.telegram.picker.more_available', count=str(total - shown))}*" if total > shown else ""
@@ -4097,7 +4280,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Render the (folded, paginated) provider list."""
         keyboard, provider_page_info = self._build_provider_keyboard(state["providers"], page)
         try:
-            provider_label = get_label(state["current_provider"])
+            provider_label = get_label(state["current_provider"], model=state.get("current_model"))
         except Exception:
             provider_label = state["current_provider"]
         await self._picker_edit(query, self._provider_list_text(state["current_model"], provider_label, provider_page_info), keyboard)
@@ -4117,9 +4300,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if not callback:
             await answer_or_note(self, query, _toast("platform.telegram.picker.expired"))
             return None
-        return idx, model_list[idx], state.get("selected_provider", ""), callback
+        return idx, model_list[idx], state.get("selected_runtime_provider") or state.get("selected_provider", ""), callback
 
-    async def _picker_switch(self, query, chat_id: str, model_id: str, provider_slug: str, callback) -> None:
+    async def _picker_switch(
+        self, query, chat_id: str, model_id: str, provider_slug: str, callback, state_key: Optional[str] = None,
+    ) -> None:
         """Perform the model switch, render the result, and drop the picker state."""
         switch_failed = False
         try:
@@ -4130,7 +4315,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             switch_failed = True
         await self._edit_result_text(query, result_text)
         await answer_callback(query, _toast("platform.telegram.picker.switch_failed" if switch_failed else "platform.telegram.picker.switched"))
-        self._model_picker_state.pop(chat_id, None)
+        self._model_picker_state.pop(state_key or chat_id, None)
 
     @staticmethod
     async def _parse_page(query, raw: str) -> Optional[int]:
@@ -4142,7 +4327,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     async def _handle_model_picker_callback(self, query, data: str, chat_id: str) -> None:
         """Handle model picker callbacks (mp:/mpg:/mpv:/mm:/mc:/mb/mx/mg:)."""
-        state = self._model_picker_state.get(chat_id)
+        state_key, state = self._resolve_model_picker_state(query, chat_id)
         if not state:
             await answer_or_note(self, query, _toast("platform.telegram.picker.expired_model"))
             return
@@ -4154,6 +4339,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 await answer_callback(query, _toast("platform.telegram.picker.provider_not_found"))
                 return
             state["selected_provider"] = provider_slug
+            state["selected_runtime_provider"] = provider.get("provider_slug", provider_slug)
             state["selected_provider_name"] = provider.get("name", provider_slug)
             state["model_list"] = provider.get("models", [])
             await self._picker_show_models(query, state, 0)
@@ -4170,7 +4356,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             sel = await self._picker_selection(query, state, data[3:])
             if sel is not None:
                 _idx, model_id, provider_slug, callback = sel
-                await self._picker_switch(query, chat_id, model_id, provider_slug, callback)
+                await self._picker_switch(query, chat_id, model_id, provider_slug, callback, state_key=state_key)
         elif data.startswith("mm:"):  # model selected: warn if expensive, else perform the switch
             sel = await self._picker_selection(query, state, data[3:])
             if sel is None:
@@ -4188,7 +4374,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 await self._picker_edit(query, f"⚠ *{warning.title}*\n\n{warning.message}", keyboard,
                                         toast=_toast("platform.telegram.picker.confirm_selection"))
                 return
-            await self._picker_switch(query, chat_id, model_id, provider_slug, callback)
+            await self._picker_switch(query, chat_id, model_id, provider_slug, callback, state_key=state_key)
         elif data.startswith("mpg:"):  # provider group selected: show member providers
             group_id = data[4:]
             try:
@@ -4212,7 +4398,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         elif data == "mb":  # back to provider list (folds groups)
             await self._picker_show_providers(query, state, int(state.get("provider_page", 0) or 0), get_label)
         elif data == "mx":
-            self._model_picker_state.pop(chat_id, None)
+            self._model_picker_state.pop(state_key, None)
             await answer_callback(query)
             await self._edit_result_text(query, t("platform.telegram.picker.cancelled"))
         else:
@@ -4321,7 +4507,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                     await answer_callback(query, _toast("platform.telegram.picker.expired_rerun"))
                     return
                 chat_id = str(query.message.chat_id)
-                state = getattr(self, states).get(chat_id) or {}  # one gate for every picker: admitted, then its opener or an admin
+                if states == "_model_picker_state":
+                    _state_key, state = self._resolve_model_picker_state(query, chat_id)
+                    state = state or {}
+                else:
+                    state = getattr(self, states).get(chat_id) or {}  # one gate for every picker: admitted, then its opener or an admin
                 if await self._callback_authorized(query, cb, _unauthorized()):
                     # Old cards keep their callback_data after a restart; bind taps to the sent message.
                     tapped = getattr(query.message, "message_id", None)
