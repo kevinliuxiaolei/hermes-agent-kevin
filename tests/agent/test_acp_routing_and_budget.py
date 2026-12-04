@@ -331,3 +331,172 @@ def test_try_activate_fallback_enforces_budgets_and_skips_failed_acp_transport()
     # Second fallback activation in same turn is blocked by max_fallback_candidates=1.
     agent._fallback_chain.append({"provider": "openrouter", "model": "anthropic/claude-sonnet-4.6"})
     assert try_activate_fallback(agent, reason=FailoverReason.timeout) is False
+
+
+def test_acp_client_cancel_sends_session_cancel_and_unblocks_prompt(tmp_path):
+    import threading
+    AntigravityACPClient = _load_agy_client_cls()
+
+    class _BlockingACPProcess(_FakeACPProcess):
+        def __init__(self):
+            super().__init__([
+                {"jsonrpc": "2.0", "id": 1, "result": {}},
+                {"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "sess-cancel-1"}},
+            ])
+            self.prompt_started = threading.Event()
+
+        def _make_stdin(self):
+            parent = self
+
+            class _Stdin:
+                def write(self, data: str) -> int:
+                    for line in data.splitlines():
+                        if line.strip():
+                            req = json.loads(line)
+                            parent.sent_requests.append(req)
+                            if req.get("method") == "session/prompt":
+                                parent.prompt_started.set()
+                            elif parent._resp_idx < len(parent._responses):
+                                resp = parent._responses[parent._resp_idx]
+                                parent._resp_idx += 1
+                                parent._out_q.put(json.dumps(resp) + "\n")
+                    return len(data)
+
+                def flush(self) -> None:
+                    pass
+
+                def close(self) -> None:
+                    pass
+
+            return _Stdin()
+
+    proc = _BlockingACPProcess()
+    client = AntigravityACPClient(acp_cwd=str(tmp_path), acp_command="agy-acp", acp_args=[])
+
+    def _cancel_soon():
+        assert proc.prompt_started.wait(timeout=2.0)
+        client.cancel(reason="interrupt_abort")
+
+    t = threading.Thread(target=_cancel_soon, daemon=True)
+    t.start()
+    started = time.monotonic()
+    with (
+        patch("agent.acp_client._acp_supported", return_value=True),
+        patch("agent.acp_client.subprocess.Popen", return_value=proc),
+        pytest.raises(ACPProviderError) as exc_info,
+    ):
+        client._run_prompt("hello", timeout_seconds=120.0, model="gemini-4-hydrogen-high")
+    elapsed = time.monotonic() - started
+    assert elapsed < 3.0
+    assert exc_info.value.status_code == 499
+    assert exc_info.value.error_type == "request_cancelled"
+    assert any(r.get("method") == "session/cancel" and r.get("params", {}).get("sessionId") == "sess-cancel-1"
+               for r in proc.sent_requests)
+
+    # Stale/timeout cancel reason raises TimeoutError so retry/fallback still engages.
+    proc2 = _BlockingACPProcess()
+
+    def _stale_soon():
+        assert proc2.prompt_started.wait(timeout=2.0)
+        client.cancel(reason="stale_call_kill")
+
+    threading.Thread(target=_stale_soon, daemon=True).start()
+    with (
+        patch("agent.acp_client._acp_supported", return_value=True),
+        patch("agent.acp_client.subprocess.Popen", return_value=proc2),
+        pytest.raises(TimeoutError),
+    ):
+        client._run_prompt("hello", timeout_seconds=120.0, model="gemini-4-hydrogen-high")
+
+
+def test_agy_slot_cooldown_blocks_route_health_and_preflight_guard(tmp_path, monkeypatch):
+    from agent.route_health import is_route_blocked
+    from agent.turn_api_call import nous_rate_limit_guard
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True)
+    future_ts = time.time() + 7200.0
+    (state_dir / "agy_account_model_audit.json").write_text(json.dumps({
+        "secondary": {
+            "rc": 0,
+            "home": "/tmp/sec",
+            "stdout": "gemini-pro-orchestrator-neon\tOrchestrator (Neon)\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n",
+        }
+    }), encoding="utf-8")
+    (state_dir / "agy_slots.json").write_text(json.dumps({
+        "slots": {
+            "secondary": {
+                "authenticated": True,
+                "cooldown_until": 0.0,
+                "model_cooldowns": {
+                    "Orchestrator (Neon)": {"cooldown_until": future_ts}
+                },
+            }
+        }
+    }), encoding="utf-8")
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    o4n_block = is_route_blocked("antigravity-acp", "gemini-pro-orchestrator-neon")
+    assert o4n_block.blocked is True
+    assert o4n_block.status == "cooldown"
+    assert not is_route_blocked("antigravity-acp", "gemini-4-hydrogen-high").blocked
+
+    activated = []
+    agent = SimpleNamespace(
+        provider="antigravity-acp",
+        model="gemini-pro-orchestrator-neon",
+        log_prefix="",
+        _fallback_chain=[{"provider": "antigravity-acp", "model": "gemini-4-hydrogen-high"}],
+        _fallback_activated=False,
+        _try_activate_fallback=lambda **kw: activated.append(kw) or True,
+    )
+    retry = SimpleNamespace(restart_with_rebuilt_messages=False)
+    import sys
+    if "agent.conversation_loop" in sys.modules:
+        monkeypatch.setattr(sys.modules["agent.conversation_loop"], "_arm_fallback_restart", lambda *a, **k: "SYS")
+    else:
+        monkeypatch.setitem(sys.modules, "agent.conversation_loop", SimpleNamespace(_arm_fallback_restart=lambda *a, **k: "SYS"))
+    verdict = nous_rate_limit_guard(
+        agent,
+        _retry=retry,
+        api_messages=[],
+        messages=[],
+        conversation_history=[],
+        active_system_prompt="SYS",
+        retry_count=2,
+        compression_attempts=1,
+        api_call_count=0,
+    )
+    assert verdict.action == "break"
+    assert len(activated) == 1
+    assert activated[0]["reason"] == FailoverReason.rate_limit
+
+    # restore_primary_runtime must not switch back to a still-blocked AGY model.
+    from agent.agent_runtime_helpers import restore_primary_runtime
+    fb_agent = SimpleNamespace(
+        _fallback_activated=True,
+        _fallback_index=1,
+        _primary_runtime={"provider": "antigravity-acp", "model": "gemini-pro-orchestrator-neon", "base_url": "acp://antigravity"},
+        _rate_limited_until=0,
+        _entitlement_rejected_models=set(),
+        provider="antigravity-acp",
+        model="gemini-4-hydrogen-high",
+        base_url="acp://antigravity",
+    )
+    assert restore_primary_runtime(fb_agent) is False
+
+
+def test_external_process_provider_never_resolves_as_custom_entry():
+    from hermes_cli.runtime_provider_custom import builtin_name_user_entry, _match_new_style_provider
+
+    providers = {
+        "antigravity-acp": {
+            "name": "AGY",
+            "base_url": "acp://antigravity",
+            "enabled": True,
+            "model": "gemini-4-hydrogen-high",
+        }
+    }
+    assert builtin_name_user_entry("antigravity-acp", providers) is None
+    assert _match_new_style_provider("antigravity-acp", providers) is None
+    assert _match_new_style_provider("agy", providers) is None

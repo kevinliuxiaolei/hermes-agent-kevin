@@ -22,6 +22,7 @@ import os
 import queue
 import re
 import shlex
+import signal
 import subprocess
 import tempfile
 import threading
@@ -58,7 +59,10 @@ _PROMPT_PREAMBLE = (
 )
 _INITIALIZE_PARAMS = {
     "protocolVersion": 1,
-    "clientCapabilities": {"fs": {"readTextFile": True, "writeTextFile": True}},
+    "clientCapabilities": {
+        "fs": {"readTextFile": True, "writeTextFile": True},
+        "cancelOnStdinEof": True,
+    },
     "clientInfo": {"name": "hermes-agent", "title": "Hermes Agent", "version": "0.0.0"},
 }
 
@@ -208,12 +212,20 @@ def _jsonrpc_error(message_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": message_id, "error": {"code": code, "message": message}}
 
 
-def _send_line(process: subprocess.Popen, stdin: IO[str], message: dict[str, Any]) -> None:
+def _send_line(
+    process: subprocess.Popen,
+    stdin: IO[str],
+    message: dict[str, Any],
+    *,
+    stdin_lock: threading.Lock | None = None,
+) -> None:
     """Write one JSON-RPC line to the CLI. A CLI that stopped reading because it is exiting (EPIPE, or
     EINVAL on a Windows pipe) is left to the caller's exit report; one alive but deaf raises now."""
+    payload = json.dumps(message) + "\n"
     try:
-        stdin.write(json.dumps(message) + "\n")
-        stdin.flush()
+        with stdin_lock if stdin_lock is not None else contextlib.nullcontext():
+            stdin.write(payload)
+            stdin.flush()
     except OSError as exc:
         if not isinstance(exc, BrokenPipeError) and exc.errno != errno.EINVAL:
             raise
@@ -440,14 +452,26 @@ class ACPClient:
         # child — a single slot would let one session's teardown kill a sibling's process
         # while its own leaked.
         self._active_processes: set[subprocess.Popen[str]] = set()
+        self._active_sessions: dict[int, dict[str, Any]] = {}
+        self._proc_stdin_locks: dict[int, threading.Lock] = {}
         self._active_process_lock = threading.Lock()
+        self._prompt_usage_tls = threading.local()
 
     @staticmethod
     def _terminate_process(proc: subprocess.Popen[str]) -> None:
+        use_pg = bool(getattr(proc, "_hermes_new_session", False)) and os.name == "posix" and hasattr(os, "killpg")
+        pid = getattr(proc, "pid", None) if use_pg else None
         try:
-            proc.terminate()
-            proc.wait(timeout=2)
+            if isinstance(pid, int) and pid > 0 and pid != os.getpid():
+                with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                    os.killpg(pid, signal.SIGTERM)
+            else:
+                proc.terminate()
+            proc.wait(timeout=1.5)
         except Exception:
+            if isinstance(pid, int) and pid > 0 and pid != os.getpid():
+                with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                    os.killpg(pid, signal.SIGKILL)
             with contextlib.suppress(Exception):
                 proc.kill()
 
@@ -461,7 +485,43 @@ class ACPClient:
                 self.is_closed = True
         self._terminate_process(proc)
 
+    def _cancelled_error(self, reason: str) -> Exception:
+        reason_lower = str(reason or "").lower()
+        if "stale" in reason_lower or "timeout" in reason_lower:
+            return TimeoutError(f"{self.label} request aborted ({reason}).")
+        return ACPProviderError(
+            f"{self.label} request cancelled ({reason}).",
+            status_code=499,
+            error_type="request_cancelled",
+            provider=self.placeholder_model,
+            scope="none",
+        )
+
+    def cancel(self, *, reason: str = "cancelled") -> None:
+        """Cancel all active ACP sessions on this client without closing owner-thread FDs synchronously."""
+        with self._active_process_lock:
+            sessions = list(self._active_sessions.values())
+            for state in sessions:
+                if not state.get("cancel_reason"):
+                    state["cancel_reason"] = reason
+                state["cancel_event"].set()
+        for state in sessions:
+            proc = state.get("proc")
+            session_id = str(state.get("session_id") or "").strip()
+            stdin_lock = state.get("stdin_lock")
+            if proc is not None and proc.poll() is None and session_id and proc.stdin is not None:
+                payload = json.dumps({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session_id}}) + "\n"
+                with contextlib.suppress(Exception):
+                    if stdin_lock is not None:
+                        with stdin_lock:
+                            proc.stdin.write(payload)
+                            proc.stdin.flush()
+                    else:
+                        proc.stdin.write(payload)
+                        proc.stdin.flush()
+
     def close(self) -> None:
+        self.cancel(reason="client_closed")
         with self._active_process_lock:
             procs, self._active_processes = tuple(self._active_processes), set()
         self.is_closed = True
@@ -498,7 +558,14 @@ class ACPClient:
         tools: list[dict[str, Any]] | None = None, tool_choice: Any = None, stream: bool = False, **_: Any,
     ) -> Any:
         prompt_text = self._build_prompt_text(messages or [], model=model, tools=tools, tool_choice=tool_choice)
+        self._prompt_usage_tls.value = None
         response_text, reasoning = self._run_prompt(prompt_text, timeout_seconds=_effective_timeout(timeout), model=model)
+        raw_usage = getattr(self._prompt_usage_tls, "value", None)
+        self._prompt_usage_tls.value = None
+        prompt_tokens = int((raw_usage or {}).get("input_tokens") or 0)
+        completion_tokens = int((raw_usage or {}).get("output_tokens") or 0)
+        total_tokens = int((raw_usage or {}).get("total_tokens") or (prompt_tokens + completion_tokens))
+        cached_tokens = int((raw_usage or {}).get("cache_read_tokens") or 0)
         tool_calls, cleaned_text = _extract_tool_calls_from_text(response_text)
         message = SimpleNamespace(
             content=cleaned_text, tool_calls=tool_calls, reasoning=reasoning or None, reasoning_content=reasoning or None,
@@ -506,7 +573,12 @@ class ACPClient:
         )
         completion = SimpleNamespace(
             choices=[SimpleNamespace(message=message, finish_reason="tool_calls" if tool_calls else "stop")],
-            usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0, total_tokens=0, prompt_tokens_details=SimpleNamespace(cached_tokens=0)),
+            usage=SimpleNamespace(
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                prompt_tokens_details=SimpleNamespace(cached_tokens=cached_tokens),
+            ),
             model=model or self.placeholder_model,
         )
         return _completion_to_stream_chunks(completion) if stream else completion
@@ -524,13 +596,25 @@ class ACPClient:
         try:
             from hermes_cli._subprocess_compat import windows_hide_flags  # hide the Windows console flash (#56747); pipes intact for the ACP wire
 
+            popen_kwargs: dict[str, Any] = {
+                "stdin": subprocess.PIPE,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "bufsize": 1,
+                "cwd": self._acp_cwd,
+                "env": _build_subprocess_env(),
+                "creationflags": windows_hide_flags(),
+            }
+            if os.name == "posix":
+                popen_kwargs["start_new_session"] = True
             # Hide the console the CLI child would otherwise flash on Windows (#56747). Hide-only — stdio
             # pipes stay intact for the ACP wire.
-            proc = subprocess.Popen(
-                [self._acp_command] + self._acp_args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, encoding='utf-8', errors='replace', bufsize=1, cwd=self._acp_cwd, env=_build_subprocess_env(),
-                creationflags=windows_hide_flags(),
-            )
+            proc = subprocess.Popen([self._acp_command] + self._acp_args, **popen_kwargs)
+            if popen_kwargs.get("start_new_session"):
+                proc._hermes_new_session = True
         except FileNotFoundError as exc:
             raise self._wrap_transport_error(
                 f"Could not start {self.label} command '{self._acp_command}'. {self._missing_command_hint()}") from exc
@@ -551,6 +635,19 @@ class ACPClient:
         stdin = cast(IO[str], proc.stdin)  # _spawn refuses a process without pipes
         inbox: queue.Queue[dict[str, Any]] = queue.Queue()
         stderr_tail: deque[str] = deque(maxlen=40)
+        cancel_event = threading.Event()
+        stdin_lock = threading.Lock()
+        session_state: dict[str, Any] = {
+            "proc": proc,
+            "session_id": "",
+            "cancel_event": cancel_event,
+            "cancel_reason": "",
+            "stdin_lock": stdin_lock,
+        }
+        session_key = id(session_state)
+        with self._active_process_lock:
+            self._active_sessions[session_key] = session_state
+            self._proc_stdin_locks[id(proc)] = stdin_lock
 
         def _decode(line: str) -> dict[str, Any]:
             try:
@@ -575,17 +672,30 @@ class ACPClient:
 
         def _request(method: str, params: dict[str, Any], *, text_parts: list[str] | None = None,
                      reasoning_parts: list[str] | None = None) -> Any:
+            if cancel_event.is_set():
+                raise self._cancelled_error(session_state.get("cancel_reason") or "cancelled")
             request_id = next(request_ids)
-            _send_line(proc, stdin, {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+            _send_line(
+                proc,
+                stdin,
+                {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+                stdin_lock=stdin_lock,
+            )
             deadline = session_deadline
             exit_deadline = None
+            cancel_grace_deadline: float | None = None
             while time.monotonic() < min(deadline, exit_deadline or deadline):
+                if cancel_event.is_set():
+                    if cancel_grace_deadline is None:
+                        cancel_grace_deadline = time.monotonic() + 0.8
+                    elif time.monotonic() >= cancel_grace_deadline:
+                        raise self._cancelled_error(session_state.get("cancel_reason") or "cancelled")
                 if exit_deadline is None and proc.poll() is not None:
                     # A CLI that replies and exits can be seen dead before the pump queues its
                     # last lines; keep reading what it wrote before calling it an early exit.
                     exit_deadline = time.monotonic() + 1.0
                 try:
-                    msg = inbox.get(timeout=0.1)
+                    msg = inbox.get(timeout=0.05)
                 except queue.Empty:
                     # Check the queue only after seeing the pump finish: its last put can land
                     # between this get's timeout and is_alive(), so a dead pump alone is not EOF.
@@ -600,6 +710,8 @@ class ACPClient:
                 if "error" in msg:
                     self._raise_jsonrpc_error(method, msg.get("error") or {}, request_id)
                 return msg.get("result")
+            if cancel_event.is_set():
+                raise self._cancelled_error(session_state.get("cancel_reason") or "cancelled")
             if proc.poll() is not None:
                 # The pump can still hold the crash text when poll() first sees the exit; reading
                 # it too early turned a dead CLI into a TimeoutError, which retries differently.
@@ -613,10 +725,15 @@ class ACPClient:
         try:
             _request("initialize", _INITIALIZE_PARAMS)
             session = _request("session/new", {"cwd": self._acp_cwd, "mcpServers": []}) or {}
-            if not str(session.get("sessionId") or "").strip():
+            session_id = str(session.get("sessionId") or "").strip()
+            if not session_id:
                 raise self._wrap_transport_error(f"{self.label} did not return a sessionId.")
+            session_state["session_id"] = session_id
             yield session, _request
         finally:
+            with self._active_process_lock:
+                self._active_sessions.pop(session_key, None)
+                self._proc_stdin_locks.pop(id(proc), None)
             self._release_process(proc)
 
     def list_models(self, *, timeout_seconds: float = 15.0) -> list[str]:
@@ -647,7 +764,9 @@ class ACPClient:
             text_parts: list[str] = []
             reasoning_parts: list[str] = []
             prompt = self._build_prompt_params(session_id, prompt_text, timeout_seconds=timeout_seconds)
-            _request("session/prompt", prompt, text_parts=text_parts, reasoning_parts=reasoning_parts)
+            prompt_result = _request("session/prompt", prompt, text_parts=text_parts, reasoning_parts=reasoning_parts)
+            if isinstance(prompt_result, dict) and isinstance(prompt_result.get("usage"), dict):
+                self._prompt_usage_tls.value = prompt_result["usage"]
             return "".join(text_parts), "".join(reasoning_parts)
 
     def _handle_server_message(
@@ -681,5 +800,7 @@ class ACPClient:
                     response = _jsonrpc_error(message_id, -32602, str(exc))
         else:
             response = _jsonrpc_error(message_id, -32601, f"ACP client method '{method}' is not supported by Hermes yet.")
-        _send_line(process, process.stdin, response)
+        with self._active_process_lock:
+            stdin_lock = self._proc_stdin_locks.get(id(process))
+        _send_line(process, process.stdin, response, stdin_lock=stdin_lock)
         return True

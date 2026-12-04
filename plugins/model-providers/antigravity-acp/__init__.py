@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -22,6 +25,156 @@ _DYNAMIC_ALIASES = {
     "agy-gemini-flash-lite-latest": "gemini-3.5-flash-lite",
     "agy-gemini-pro-high-latest": "gemini-3.1-pro-high",
 }
+
+_STATIC_MODEL_LABELS: dict[str, str] = {
+    "gemini-3.7-flash-high": "Gemini 3.7 Flash (High)",
+    "gemini-3.7-flash-medium": "Gemini 3.7 Flash (Medium)",
+    "gemini-3.7-flash-low": "Gemini 3.7 Flash (Low)",
+    "gemini-3.6-flash-high": "Gemini 3.6 Flash (High)",
+    "gemini-3.6-flash-medium": "Gemini 3.6 Flash (Medium)",
+    "gemini-3.6-flash-low": "Gemini 3.6 Flash (Low)",
+    "gemini-3.5-flash-lite": "Gemini 3.6 Flash (Low)",
+    "gemini-3.1-pro-high": "Gemini 3.1 Pro (High)",
+    "gemini-3.1-pro-low": "Gemini 3.1 Pro (Low)",
+    "gemini-3-flash": "Gemini 3 Flash",
+    "claude-sonnet-4-6": "Claude Sonnet 4.6 (Thinking)",
+    "claude-opus-4-6-thinking": "Claude Opus 4.6 (Thinking)",
+    "gpt-oss-120b-medium": "GPT-OSS 120B (Medium)",
+    "gemini-pro-orchestrator-neon": "Orchestrator (Neon)",
+    "gemini-pro-orchestrator": "Orchestrator (Carbon)",
+    "gemini-pro-orchestrator-argon": "Orchestrator (Argon)",
+    "gemini-pro-orchestrator-g1-pro": "Orchestrator (Argon)",
+    "o4n": "Orchestrator (Neon)",
+    "o4c": "Orchestrator (Carbon)",
+    "o4a": "Orchestrator (Argon)",
+    "4n": "Gemini 4 Neon (High)",
+    "4-neon": "Gemini 4 Neon (High)",
+    "gemini-4-neon": "Gemini 4 Neon (High)",
+    "4h": "Gemini 4 Hydrogen (High)",
+    "4-hydrogen": "Gemini 4 Hydrogen (High)",
+    "gemini-4-hydrogen": "Gemini 4 Hydrogen (High)",
+    "4a": "Gemini 4 Argon (High)",
+    "4-argon": "Gemini 4 Argon (High)",
+    "gemini-4-argon": "Gemini 4 Argon (High)",
+}
+for _effort in ("low", "medium", "high"):
+    _STATIC_MODEL_LABELS[f"gemini-3.8-flash-{_effort}"] = f"Gemini 3.8 Flash ({_effort.title()})"
+    _STATIC_MODEL_LABELS[f"gemini-4-argon-{_effort}"] = f"Gemini 4 Argon ({_effort.title()})"
+    for _family in ("sonnet", "opus"):
+        _STATIC_MODEL_LABELS[f"claude-{_family}-5-5-{_effort}"] = f"Claude {_family.title()} 5.5 ({_effort.title()})"
+for _effort in ("low", "medium", "high", "xhigh"):
+    _eff_title = "XHigh" if _effort == "xhigh" else _effort.title()
+    _STATIC_MODEL_LABELS[f"gemini-4-hydrogen-{_effort}"] = f"Gemini 4 Hydrogen ({_eff_title})"
+    _STATIC_MODEL_LABELS[f"gemini-4-neon-{_effort}"] = f"Gemini 4 Neon ({_eff_title})"
+
+
+def _resolve_agy_label(model: str, state_dir: Path) -> str | None:
+    raw = str(model or "").strip()
+    if not raw:
+        return None
+    norm = raw.lower()
+    if ":" in norm:
+        norm = norm.split(":", 1)[1]
+    norm = norm.removeprefix("models/")
+    if norm in _DYNAMIC_ALIASES:
+        try:
+            res = json.loads((state_dir / "agy_model_resolution.json").read_text(encoding="utf-8"))
+            resolved = str(((res.get("aliases") or {}).get(norm) or {}).get("current_verified") or "").strip().lower()
+            if resolved and resolved != norm:
+                norm = resolved
+        except Exception:
+            norm = _DYNAMIC_ALIASES[norm]
+    if norm in _STATIC_MODEL_LABELS:
+        return _STATIC_MODEL_LABELS[norm]
+    if m := re.fullmatch(r"gemini-(\d+\.\d+)-(flash|pro)-(high|medium|low)", norm):
+        ver, fam, eff = m.groups()
+        return f"Gemini {ver} {fam.title()} ({eff.title()})"
+    for fname in ("agy_account_model_audit.json", "agy_model_catalog.json"):
+        try:
+            payload = json.loads((state_dir / fname).read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if fname == "agy_account_model_audit.json" and isinstance(payload, dict):
+            for entry in payload.values():
+                if not isinstance(entry, dict) or entry.get("rc") != 0:
+                    continue
+                for line in str(entry.get("stdout") or "").splitlines():
+                    mid, sep, lbl = line.partition("\t")
+                    if sep and (mid.strip().lower() == norm or lbl.strip().lower() == norm):
+                        return lbl.strip()
+        elif isinstance(payload, dict):
+            for row in payload.get("models") or []:
+                if isinstance(row, dict):
+                    mid = str(row.get("id") or "").strip()
+                    lbl = str(row.get("label") or "").strip()
+                    if lbl and (mid.lower() == norm or lbl.lower() == norm):
+                        return lbl
+    return None
+
+
+def check_agy_slot_cooldown(
+    model: str,
+    *,
+    hermes_home: Path | None = None,
+    now: float | None = None,
+) -> tuple[bool, float | None, str]:
+    """Return ``(blocked, retry_at_ts, reason)`` when all audited authenticated AGY slots for ``model`` are cooling down."""
+    state_dir = (Path(hermes_home) if hermes_home is not None else Path(get_hermes_home())) / "state"
+    slots_path = state_dir / "agy_slots.json"
+    audit_path = state_dir / "agy_account_model_audit.json"
+    if not slots_path.is_file() or not audit_path.is_file():
+        return False, None, ""
+    label = _resolve_agy_label(model, state_dir)
+    if not label:
+        return False, None, ""
+    try:
+        slots_data = json.loads(slots_path.read_text(encoding="utf-8"))
+        audit_data = json.loads(audit_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False, None, ""
+    slots = slots_data.get("slots") if isinstance(slots_data, dict) else None
+    if not isinstance(slots, dict) or not isinstance(audit_data, dict):
+        return False, None, ""
+
+    now_ts = float(now if now is not None else time.time())
+    supporting_cd: list[float] = []
+    for slot_name in ("primary", "secondary"):
+        audit_entry = audit_data.get(slot_name)
+        slot_entry = slots.get(slot_name)
+        if not isinstance(audit_entry, dict) or not isinstance(slot_entry, dict):
+            continue
+        if audit_entry.get("rc") != 0 or not slot_entry.get("authenticated"):
+            continue
+        supports = any(
+            line.partition("\t")[2].strip() == label
+            for line in str(audit_entry.get("stdout") or "").splitlines()
+            if "\t" in line
+        )
+        if not supports:
+            continue
+        model_cd = 0.0
+        mc = slot_entry.get("model_cooldowns")
+        if isinstance(mc, dict) and isinstance(mc.get(label), dict):
+            try:
+                model_cd = float(mc[label].get("cooldown_until") or 0.0)
+            except (TypeError, ValueError):
+                model_cd = 0.0
+        try:
+            eff_cd = max(
+                float(slot_entry.get("cooldown_until") or 0.0),
+                float(slot_entry.get("auth_cooldown_until") or 0.0),
+                model_cd,
+            )
+        except (TypeError, ValueError):
+            eff_cd = model_cd
+        if eff_cd <= now_ts:
+            return False, None, ""
+        supporting_cd.append(eff_cd)
+    if not supporting_cd:
+        return False, None, ""
+    retry_at = min(supporting_cd)
+    until_dt = datetime.fromtimestamp(retry_at, tz=timezone.utc).isoformat(timespec="seconds")
+    return True, retry_at, f"AGY {label} slots in cooldown until {until_dt}"
 
 _CLIENT_CLS = None
 
@@ -130,12 +283,14 @@ def _get_antigravity_acp_client_cls():
                 prompt = self._build_prompt_params(
                     session_id, prompt_text, timeout_seconds=timeout_seconds
                 )
-                _request(
+                prompt_result = _request(
                     "session/prompt",
                     prompt,
                     text_parts=text_parts,
                     reasoning_parts=reasoning_parts,
                 )
+                if isinstance(prompt_result, dict) and isinstance(prompt_result.get("usage"), dict):
+                    self._prompt_usage_tls.value = prompt_result["usage"]
                 response_text = "".join(text_parts)
                 reasoning_text = "".join(reasoning_parts)
                 if not response_text.strip() and not reasoning_text.strip():
@@ -225,6 +380,19 @@ class AntigravityACPProfile(ProviderProfile):
 
     def create_client(self, **client_kwargs: Any) -> AntigravityACPClient:
         return _get_antigravity_acp_client_cls()(**client_kwargs)
+
+    def check_route_health(
+        self,
+        model: str,
+        *,
+        now: datetime | None = None,
+    ) -> tuple[bool, datetime | None, str]:
+        now_ts = now.timestamp() if isinstance(now, datetime) else None
+        blocked, retry_at, reason = check_agy_slot_cooldown(model, now=now_ts)
+        if not blocked:
+            return False, None, ""
+        until_dt = datetime.fromtimestamp(retry_at, tz=timezone.utc) if retry_at else None
+        return True, until_dt, reason
 
     def classify_api_error(
         self,
