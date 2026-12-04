@@ -240,7 +240,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             if _intentional_silence:
                 self._hmwa_pause_typing_after_silence(event, source)
             response = self._usage_window_chat_wording(agent_result, self._hmwa_prepend_reasoning(agent_result, response, source, _intentional_silence))
-            _footer_line = self._hmwa_runtime_footer_line(agent_result, source, _turn_seconds)
+            _footer_line = self._hmwa_runtime_footer_line(
+                agent_result, source, _turn_seconds, session_key=session_key,
+            )
             from gateway.runtime_footer import FooteredReply  # streamed: the footer goes out as a trailing send instead
             if _footer_line and response and not agent_result.get("already_sent") and not _intentional_silence:
                 response = FooteredReply(response, _footer_line)  # its send may put it on a photo caption (#74547)
@@ -365,9 +367,21 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             f"{context_length / 1_000_000:.1f}M" if context_length >= 1_000_000
             else f"{context_length // 1_000}K" if context_length >= 1_000 else str(context_length)
         )
+        provider_label = resolved.provider or "openrouter"
+        try:
+            from gateway.runtime_footer import _agy_account, _provider_short
+
+            _short = _provider_short(resolved.provider, resolved.base_url)
+            if _short == "agy":
+                _acct = _agy_account(model=resolved.model)
+                provider_label = f"agy({_acct})" if _acct else "agy"
+            elif _short:
+                provider_label = _short
+        except Exception:
+            pass
         lines = [
             t("gateway.session.info_model", model=resolved.model),
-            t("gateway.session.info_provider", provider=resolved.provider or "openrouter"),
+            t("gateway.session.info_provider", provider=provider_label),
             t("gateway.session.info_context", tokens=ctx_display, source=ctx_source),
         ]
         if (resolved.provider or "") == "moa":

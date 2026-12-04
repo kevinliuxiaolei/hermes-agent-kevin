@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -36,6 +37,21 @@ class AntigravityACPClient(ACPClient):
     marker_base_url = "acp://antigravity"
     placeholder_model = "antigravity-acp"
     label = "Antigravity ACP"
+
+    def _resolve_command(self) -> str:
+        configured = next(
+            (v for name in self.command_env_vars if (v := os.getenv(name, "").strip())),
+            "",
+        )
+        candidate = configured or self.default_command
+        try:
+            from hermes_cli.auth_external_process import resolve_external_process_command
+            resolved = resolve_external_process_command(candidate)
+            if resolved:
+                return resolved
+        except Exception:
+            pass
+        return candidate
 
     def _build_prompt_text(
         self,
@@ -142,6 +158,11 @@ def _is_non_retryable_timeout_payload(body: Any, error_code: str, msg_lower: str
 class AntigravityACPProfile(ProviderProfile):
     """AGY bridge metadata; credentials and paths stay in HERMES_HOME/env."""
 
+    expose_in_picker: bool = True
+
+    def model_context_length(self, model: str) -> int | None:
+        return self.get_model_context_length(model)
+
     def fetch_models(self, *, api_key=None, base_url=None, timeout=8.0):
         """Read the nightly source catalog cache without contacting AGY."""
         path = Path(get_hermes_home()) / "state" / "agy_model_catalog.json"
@@ -229,11 +250,13 @@ class AntigravityACPProfile(ProviderProfile):
 antigravity_acp = AntigravityACPProfile(
     name="antigravity-acp",
     aliases=("agy", "agy-acp", "antigravity"),
+    overlay_aliases=("agy", "agy-acp", "antigravity"),
     catalog_aliases=True,
     display_name="AGY",
     description="Antigravity ACP bridge (external process)",
     api_mode="chat_completions",
     base_url="acp://antigravity",
+    base_url_env_var="ANTIGRAVITY_ACP_BASE_URL",
     auth_type="external_process",
     supports_vision=False,
     process_command="agy_acp_bridge.py",
@@ -246,8 +269,39 @@ antigravity_acp = AntigravityACPProfile(
         "base_url_override": "acp://antigravity",
         "base_url_env_var": "ANTIGRAVITY_ACP_BASE_URL",
     },
+    static_models=(
+        "agy-gemini-flash-high-latest",
+        "agy-gemini-flash-medium-latest",
+        "agy-gemini-flash-low-latest",
+        "agy-gemini-flash-lite-latest",
+        "agy-gemini-pro-high-latest",
+        "gemini-pro-orchestrator-neon",
+        "gemini-pro-orchestrator",
+        "gemini-pro-orchestrator-argon",
+        "gemini-4-neon-high",
+        "gemini-4-hydrogen-high",
+        "gemini-4-argon-high",
+        "gemini-3.7-flash-high",
+        "gemini-3.7-flash-medium",
+        "gemini-3.7-flash-low",
+        "gemini-3.6-flash-high",
+        "gemini-3.6-flash-medium",
+        "gemini-3.6-flash-low",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-pro-high",
+        "gemini-3.1-pro-low",
+        "claude-opus-5-5-high",
+        "claude-sonnet-5-5-high",
+        "claude-sonnet-4-6",
+        "claude-opus-4-6-thinking",
+        "gpt-oss-120b-medium",
+    ),
     fallback_models=(
         "agy-gemini-flash-high-latest",
+        "agy-gemini-flash-medium-latest",
+        "agy-gemini-flash-low-latest",
+        "agy-gemini-flash-lite-latest",
+        "agy-gemini-pro-high-latest",
         "gemini-pro-orchestrator-neon",
         "gemini-pro-orchestrator",
         "gemini-pro-orchestrator-argon",

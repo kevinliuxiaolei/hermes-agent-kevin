@@ -125,3 +125,17 @@ def test_jobs_lock_excludes_another_process(tmp_path, monkeypatch):
     # Once the child has released, the lock is freely acquirable again.
     with jobs._jobs_lock():
         pass
+
+
+@pytest.mark.skipif(jobs.fcntl is None, reason="POSIX fcntl/flock required")
+def test_fire_job_lock_unlinks_lock_file_on_exit(tmp_path, monkeypatch):
+    cron_dir = tmp_path / "cron"
+    monkeypatch.setattr(jobs, "CRON_DIR", cron_dir)
+    monkeypatch.setattr(jobs, "JOBS_FILE", cron_dir / "jobs.json")
+    monkeypatch.setattr(jobs, "OUTPUT_DIR", cron_dir / "output")
+
+    with jobs._fire_job_lock("job-cleanup-check") as acquired:
+        assert acquired is True
+        assert len(list(cron_dir.glob(".fire-*.lock"))) == 1
+
+    assert list(cron_dir.glob(".fire-*.lock")) == []

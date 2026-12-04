@@ -292,3 +292,164 @@ async def test_long_look_alike_ids_never_share_a_label(plain_keyboards):
     ids = [f"{x}{v}{x}-{t}" for t in ("one", "two") for v in (1, 2)]
     labels = await _model_labels_for({"slug": "custom", "name": "C", "models": ids, "total_models": 4})
     assert len(set(labels)) == len(ids), labels
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent_thread, callback_thread", [("1", None), (None, 1)])
+async def test_general_topic_callback_matches_exact_sent_message(
+    sent_thread, callback_thread,
+):
+    adapter = _make_adapter()
+    adapter._bot.send_message = AsyncMock(
+        return_value=SimpleNamespace(message_id=101, message_thread_id=callback_thread)
+    )
+    selected = AsyncMock(return_value="ok")
+    result = await adapter.send_model_picker(
+        chat_id="12345",
+        providers=[{"slug": "p", "name": "P", "models": ["m"]}],
+        current_model="m", current_provider="p", session_key="general",
+        on_model_selected=selected,
+        metadata={"thread_id": sent_thread},
+    )
+    assert result.success
+    adapter._is_callback_user_authorized = MagicMock(return_value=True)
+
+    def query():
+        q = AsyncMock()
+        q.message = SimpleNamespace(
+            chat_id=12345, message_id=101, message_thread_id=callback_thread,
+            chat=SimpleNamespace(type="supergroup"),
+        )
+        q.from_user = SimpleNamespace(id=1, first_name="tester")
+        return q
+
+    provider_query = query()
+    await adapter._handle_model_picker_callback(provider_query, "mp:p", "12345")
+    provider_query.edit_message_text.assert_awaited_once()
+    await adapter._handle_model_picker_callback(query(), "mm:0", "12345")
+    selected.assert_awaited_once_with("12345", "m", "p")
+    assert not adapter._model_picker_state
+
+
+@pytest.mark.asyncio
+async def test_model_picker_state_is_isolated_by_topic():
+    adapter = _make_adapter()
+    adapter._bot.send_message = AsyncMock(
+        side_effect=[SimpleNamespace(message_id=101), SimpleNamespace(message_id=102)]
+    )
+    kwargs = dict(
+        chat_id="12345",
+        providers=[{"slug": "p", "name": "P", "models": ["m"]}],
+        current_model="m",
+        current_provider="p",
+        on_model_selected=AsyncMock(),
+    )
+    await adapter.send_model_picker(session_key="s:one", metadata={"thread_id": "1"}, **kwargs)
+    await adapter.send_model_picker(session_key="s:two", metadata={"thread_id": "2"}, **kwargs)
+
+    assert adapter._model_picker_state["12345:1:101"]["session_key"] == "s:one"
+    assert adapter._model_picker_state["12345:2:102"]["session_key"] == "s:two"
+
+
+@pytest.mark.asyncio
+async def test_virtual_agy_row_switches_with_concrete_provider_slug():
+    adapter = _make_adapter()
+    selected = AsyncMock(return_value="ok")
+    adapter._model_picker_state["12345:7:42"] = {
+        "providers": [{
+            "slug": "agy-oss-claude",
+            "provider_slug": "antigravity-acp",
+            "name": "Claude",
+            "models": ["claude-sonnet-4-6"],
+            "total_models": 1,
+        }],
+        "current_model": "gemini-4-hydrogen-high",
+        "current_provider": "antigravity-acp",
+        "session_key": "s",
+        "on_model_selected": selected,
+        "msg_id": 42,
+    }
+    query = AsyncMock()
+    query.message = SimpleNamespace(
+        chat_id=12345, message_thread_id=7, message_id=42,
+        chat=SimpleNamespace(type="supergroup"),
+    )
+    query.from_user = SimpleNamespace(id=1, first_name="tester")
+
+    await adapter._handle_model_picker_callback(query, "mp:agy-oss-claude", "12345")
+    await adapter._handle_model_picker_callback(query, "mm:0", "12345")
+
+    selected.assert_awaited_once_with("12345", "claude-sonnet-4-6", "antigravity-acp")
+    assert "12345:7:42" not in adapter._model_picker_state
+
+
+def test_display_model_label_neon_and_future_models():
+    assert TelegramAdapter._display_model_label("gemini-4-neon-high") == "4n Neon"
+    assert TelegramAdapter._display_model_label("4n") == "4n Neon"
+    assert TelegramAdapter._display_model_label("gemini-4-hydrogen-high") == "4h Hydrogen"
+    assert TelegramAdapter._display_model_label("4h") == "4h Hydrogen"
+    assert TelegramAdapter._display_model_label("gemini-4-argon-high") == "4a Argon"
+    assert TelegramAdapter._display_model_label("4a") == "4a Argon"
+    assert TelegramAdapter._display_model_label("gemini-4-carbon-high") == "4c Carbon"
+    assert TelegramAdapter._display_model_label("4c") == "4c Carbon"
+    assert TelegramAdapter._display_model_label("gemini-pro-orchestrator-neon") == "o4n Neon"
+    assert TelegramAdapter._display_model_label("gemini-pro-orchestrator") == "o4c Carbon"
+    assert TelegramAdapter._display_model_label("gemini-pro-orchestrator-argon") == "o4a Argon"
+    assert TelegramAdapter._display_model_label("gemini-pro-orchestrator-xenon") == "Orch Xenon"
+    assert TelegramAdapter._display_model_label("o4n") == "o4n Neon"
+    assert TelegramAdapter._display_model_label("o4c") == "o4c Carbon"
+    assert TelegramAdapter._display_model_label("o4a") == "o4a Argon"
+    assert TelegramAdapter._display_model_label("agy-gemini-flash-high-latest") == "Flash"
+    assert TelegramAdapter._display_model_label("gemini-4-xenon-high") == "4 Xenon"
+    assert TelegramAdapter._display_model_label("gemini-4-xenon-xhigh") == "4 Xenon XH"
+    assert TelegramAdapter._display_model_label("claude-opus-5-5-high") == "Opus 5.5"
+    assert TelegramAdapter._display_model_label("claude-sonnet-5-5-high") == "Sonnet 5.5"
+    assert TelegramAdapter._display_model_label("claude-opus-6-0-high") == "Opus 6.0"
+    assert TelegramAdapter._display_model_label("gpt-6.2-sol") == "6.2 Sol"
+    assert TelegramAdapter._display_model_label("gpt-6.2-astra") == "6.2 Astra"
+    assert TelegramAdapter._display_model_label("gpt-6-luna") == "6 Luna"
+    assert TelegramAdapter._display_model_label("gpt-5.6-luna-900k") == "5.6 Luna 900k"
+
+
+def test_build_model_keyboard_marks_active_model(plain_keyboards):
+    adapter = _make_adapter()
+    keyboard, _ = adapter._build_model_keyboard(
+        ["gemini-pro-orchestrator-neon", "gemini-4-hydrogen-high"],
+        0,
+        current_model="gemini-4-hydrogen-high",
+    )
+    row_texts = [btn.text for row in keyboard.inline_keyboard for btn in row]
+    assert "o4n Neon" in row_texts
+    assert "✓ 4h Hydrogen" in row_texts
+    assert "✓ o4n Neon" not in row_texts
+
+
+@pytest.mark.asyncio
+async def test_callback_query_resolves_topic_state_before_refusal_check(monkeypatch):
+    import plugins.platforms.telegram.adapter as tg
+
+    adapter = _make_adapter()
+    selected = AsyncMock(return_value="ok")
+    selected.prompt_authority = ("user", "111")
+    adapter._is_callback_user_authorized = MagicMock(return_value=True)
+    monkeypatch.setattr(tg, "picker_refusal", lambda cb, uid, **kw: "Not yours" if str(uid) != "111" else None)
+    adapter._model_picker_state["12345:7:42"] = {
+        "providers": [{"slug": "p", "name": "P", "models": ["m"], "total_models": 1}],
+        "current_model": "m",
+        "current_provider": "p",
+        "selected_provider": "p",
+        "model_list": ["m"],
+        "session_key": "s",
+        "on_model_selected": selected,
+        "msg_id": 42,
+    }
+    wrong_user_query = SimpleNamespace(
+        data="mm:0",
+        message=SimpleNamespace(chat_id=12345, message_thread_id=7, message_id=42, chat=SimpleNamespace(type="supergroup")),
+        from_user=SimpleNamespace(id=222, first_name="other"),
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+    )
+    await adapter._handle_callback_query(SimpleNamespace(callback_query=wrong_user_query), MagicMock())
+    selected.assert_not_awaited()
+    assert "12345:7:42" in adapter._model_picker_state

@@ -9,6 +9,7 @@ import pytest
 from gateway.runtime_footer import (
     _home_relative_cwd,
     _model_short,
+    _resolve_runtime_route,
     build_footer_line,
     format_runtime_footer,
     resolve_footer_config,
@@ -279,3 +280,147 @@ def test_format_footer_served_model_is_opt_in_and_skips_same_model():
     assert format_runtime_footer(
         model="gpt-5.4", context_tokens=0, context_length=None, cwd="/x",
         served_model=None, fields=["served_model"]) == ""
+
+
+def test_runtime_route_trusts_actual_provider_without_base_url():
+    provider, base_url = _resolve_runtime_route(
+        actual_provider="volcengine-agent-plan",
+        actual_base_url="",
+        intended_provider="volcengine-coding-plan",
+        intended_base_url="https://ark.cn-beijing.volces.com/api/coding/v3",
+    )
+    assert provider == "volcengine-agent-plan"
+    assert base_url == ""
+
+
+def test_runtime_route_uses_base_url_only_to_discriminate_opaque_actual_provider():
+    provider, base_url = _resolve_runtime_route(
+        actual_provider="custom",
+        actual_base_url="",
+        intended_provider="volcengine-coding-plan",
+        intended_base_url="https://ark.cn-beijing.volces.com/api/coding/v3",
+    )
+    assert provider == "custom"
+    assert base_url.endswith("/api/coding/v3")
+
+
+def test_agy_account_uses_slot_state_and_model_audit(monkeypatch, tmp_path):
+    """_agy_account, runtime footer, and get_label reflect the active AGY slot."""
+    import json
+    from gateway.runtime_footer import _agy_account
+    from hermes_cli.providers import get_label
+
+    hermes_home = tmp_path / ".hermes"
+    state_dir = hermes_home / "state"
+    state_dir.mkdir(parents=True)
+
+    primary_home = tmp_path / "primary"
+    (primary_home / ".gemini").mkdir(parents=True)
+    (primary_home / ".gemini" / "google_accounts.json").write_text(
+        json.dumps({"active": "dirisephan@gmail.com"}),
+        encoding="utf-8",
+    )
+
+    secondary_home = tmp_path / "secondary"
+    (secondary_home / ".gemini" / "antigravity-cli").mkdir(parents=True)
+    (secondary_home / ".gemini" / "antigravity-cli" / "cli.log").write_text(
+        "I1117 10:54:26.209308 1 server_oauth.go:226] OAuth: authenticated successfully as kevin.liu.xiaolei@gmail.com\n",
+        encoding="utf-8",
+    )
+
+    (state_dir / "agy_slots.json").write_text(
+        json.dumps(
+            {
+                "last_executed_slot": "secondary",
+                "last_executed_home": str(secondary_home),
+                "last_model": "gemini-4-hydrogen-high",
+                "slots": {
+                    "primary": {"home": str(primary_home), "authenticated": True, "cooldown_until": 0.0},
+                    "secondary": {"home": str(secondary_home), "authenticated": True, "cooldown_until": 0.0},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (state_dir / "agy_account_model_audit.json").write_text(
+        json.dumps(
+            {
+                "primary": {
+                    "home": str(primary_home),
+                    "rc": 0,
+                    "stdout": "gemini-3.8-flash-high\tGemini 3.8 Flash (High)\n",
+                },
+                "secondary": {
+                    "home": str(secondary_home),
+                    "rc": 0,
+                    "stdout": (
+                        "gemini-3.8-flash-high\tGemini 3.8 Flash (High)\n"
+                        "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n"
+                    ),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("HOME", str(primary_home))
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+    assert _agy_account() == "kevin.liu.xiaolei"
+    assert _agy_account(model="gemini-4-hydrogen-high") == "kevin.liu.xiaolei"
+    assert _agy_account(model="4h") == "kevin.liu.xiaolei"
+    assert get_label("antigravity-acp", model="gemini-4-hydrogen-high") == "AGY（kevin.liu.xiaolei）"
+
+    footer = format_runtime_footer(
+        model="gemini-4-hydrogen-high",
+        context_tokens=1000,
+        context_length=1_000_000,
+        provider="custom",
+        base_url="acp://antigravity",
+        fields=("model", "provider", "context_pct"),
+    )
+    assert footer == "gemini-4-hydrogen-high · agy(kevin.liu.xiaolei) · 0%"
+
+    slots_payload = json.loads((state_dir / "agy_slots.json").read_text(encoding="utf-8"))
+    slots_payload["last_executed_slot"] = "primary"
+    slots_payload["last_executed_home"] = str(primary_home)
+    slots_payload["last_model"] = "gemini-3.8-flash-high"
+    (state_dir / "agy_slots.json").write_text(json.dumps(slots_payload), encoding="utf-8")
+
+    assert _agy_account(model="gemini-3.8-flash-high") == "dirisephan"
+    assert _agy_account(model="gemini-4-hydrogen-high") == "kevin.liu.xiaolei"
+    assert get_label("antigravity-acp", model="gemini-4-hydrogen-high") == "AGY（kevin.liu.xiaolei）"
+
+
+@pytest.mark.allow_real_home_io
+def test_stored_prompt_matches_refined_agy_provider_label(monkeypatch, tmp_path):
+    """Refined Provider: agy(...) trailer must not trigger per-turn prompt rebuilds."""
+    import json
+    from types import SimpleNamespace
+    from agent.conversation_loop import _stored_prompt_matches_runtime
+
+    hermes_home = tmp_path / ".hermes"
+    state_dir = hermes_home / "state"
+    state_dir.mkdir(parents=True)
+    primary_home = tmp_path / "primary"
+    (primary_home / ".gemini").mkdir(parents=True)
+    (primary_home / ".gemini" / "google_accounts.json").write_text(
+        json.dumps({"active": "kevin.liu.xiaolei@gmail.com"}),
+        encoding="utf-8",
+    )
+    (state_dir / "agy_slots.json").write_text(
+        json.dumps({"last_executed_slot": "primary", "slots": {"primary": {"home": str(primary_home), "authenticated": True}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(primary_home))
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+    agent = SimpleNamespace(
+        model="gemini-4-hydrogen-high",
+        provider="antigravity-acp",
+        base_url="acp://antigravity",
+        session_id="sess-1",
+        pass_session_id=False,
+    )
+    stored_prompt = "System header\nModel: gemini-4-hydrogen-high\nProvider: agy(kevin.liu.xiaolei)\nPlatform: telegram"
+    assert _stored_prompt_matches_runtime(agent, stored_prompt) is True
