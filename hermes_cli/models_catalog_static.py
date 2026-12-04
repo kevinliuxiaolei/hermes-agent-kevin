@@ -675,7 +675,7 @@ sync_plugin_provider_catalog()  # every table it extends is defined above
 # Subscription/OAuth providers whose catalogs RE-EXPOSE other vendors' models; tried only as a last
 # resort for bare short-alias resolution (after every native-vendor catalog) so they never hijack
 # an alias from the model's native vendor. None currently defined.
-_BORROWED_MODEL_PROVIDERS: frozenset[str] = frozenset()
+_BORROWED_MODEL_PROVIDERS: frozenset[str] = frozenset({"antigravity-acp"})
 
 
 # Providers whose live /v1/models is the authoritative catalog: the picker merges live-first (live

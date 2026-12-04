@@ -364,6 +364,19 @@ def _finalize_routing(agent, api_mode, credential_pool):
         if agent.provider not in _AGGREGATOR_PROVIDERS:
             agent.model = normalize_model_for_provider(agent.model, agent.provider)
 
+    with suppress(Exception):
+        from providers import get_provider_profile as _get_provider_profile
+        _runtime_profile = _get_provider_profile(agent.provider)
+        if _runtime_profile and agent.model and hasattr(_runtime_profile, "resolve_runtime_model"):
+            _requested_runtime_model = agent.model
+            _resolved_runtime_model = _runtime_profile.resolve_runtime_model(
+                _requested_runtime_model,
+                scope_id=getattr(agent, "session_id", None),
+            )
+            if _resolved_runtime_model and _resolved_runtime_model != _requested_runtime_model:
+                agent.requested_model_alias = _requested_runtime_model
+                agent.model = _resolved_runtime_model
+
     # Nous model policy follows the ROUTE (the welcome host serves one model); a credential-pool
     # swap can change the route later, so ``_swap_credential`` applies the same helper again.
     from hermes_cli.anon_auth import pin_model_for_route
@@ -1252,6 +1265,12 @@ def _apply_agent_section(agent, _agent_cfg):
         _api_retries = max(int(_agent_section.get("api_max_retries", 3)), 1)
     except (TypeError, ValueError):
         _api_retries = 3
+    _ms_cfg = _cfg_dict(_agent_cfg, "model_selection") or _cfg_dict(_agent_section, "model_selection")
+    agent._max_fallback_candidates = _positive_int(_ms_cfg.get("max_fallback_candidates"), reject=(bool,))
+    agent._max_route_attempts = _positive_int(_ms_cfg.get("max_route_attempts"), reject=(bool,))
+    agent._max_execute_attempts = _positive_int(_ms_cfg.get("max_execute_attempts"), reject=(bool,))
+    if agent._max_execute_attempts is not None:
+        _api_retries = min(_api_retries, agent._max_execute_attempts)
     agent._api_max_retries = _api_retries
     # Bounded post-exhaustion auto-recovery cycles once retries AND the fallback chain are spent
     # on a transient outage (agent/turn_recovery_autorecover.py). 0 disables the ladder.

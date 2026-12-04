@@ -1875,6 +1875,24 @@ def _should_skip_fallback_candidate(agent, fb: dict, fb_key: tuple, fb_provider:
         return True
     if not fb_provider or not fb_model:
         return True
+    failed_acp = getattr(agent, "_turn_failed_acp_transports", None)
+    if isinstance(failed_acp, set) and fb_provider in failed_acp:
+        logger.warning(
+            "Fallback skip: %s/%s shares an ACP transport that failed this turn",
+            fb_provider, fb_model,
+        )
+        return True
+    try:
+        from agent.route_health import is_route_blocked
+        route_block = is_route_blocked(fb_provider, fb_model)
+    except Exception:
+        route_block = None
+    if route_block and route_block.blocked:
+        logger.warning(
+            "Fallback skip: %s/%s blocked by route health: %s",
+            fb_provider, fb_model, route_block.reason,
+        )
+        return True
     from agent.fallback_cooldown import _is_entitlement_rejected
     if _is_entitlement_rejected(agent, fb_provider, fb_model):
         logger.info("Fallback skip: %s/%s was rejected as unentitled for this account", fb_provider, fb_model)
@@ -1978,6 +1996,29 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
     if switch_deferred_by_reset(agent, reason, reset_at):
         return False
     cooldown_seconds = _arm_rate_limit_cooldown(agent, reason, reset_at=reset_at)
+    run_budget = getattr(agent, "run_budget_seconds", None)
+    budget_started = getattr(agent, "_run_budget_started_at", None)
+    if run_budget and budget_started and (time.time() - float(budget_started)) >= float(run_budget):
+        logger.info("Fallback skipped: run_budget_seconds (%.1fs) exhausted", float(run_budget))
+        return False
+    max_candidates = getattr(agent, "_max_fallback_candidates", None)
+    if isinstance(max_candidates, int) and max_candidates > 0:
+        activations = int(getattr(agent, "_turn_fallback_activations", 0) or 0)
+        if activations >= max_candidates:
+            logger.info(
+                "Fallback skipped: max_fallback_candidates (%d) reached for this request",
+                max_candidates,
+            )
+            return False
+    max_route = getattr(agent, "_max_route_attempts", None)
+    if isinstance(max_route, int) and max_route > 0:
+        route_attempts = int(getattr(agent, "_turn_route_attempts", 0) or 0)
+        if route_attempts >= max_route:
+            logger.info(
+                "Fallback skipped: max_route_attempts (%d) reached for this request",
+                max_route,
+            )
+            return False
     while True:
         if agent._fallback_index >= len(agent._fallback_chain):
             return _fallback_chain_exhausted(agent, reason)
@@ -2014,6 +2055,7 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
             # provenance so the restore path only emits a recovery notice after a real fallback.
             agent._provider_fallback_active = True
             agent._provider_fallback_route = (str(fb_model), str(fb_provider))
+            agent._turn_fallback_activations = int(getattr(agent, "_turn_fallback_activations", 0) or 0) + 1
             _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb_provider)
             from hermes_cli.observability.shared_metrics_events import record_fallback
             record_fallback(from_provider=old_provider, to_provider=fb_provider, reason=reason)

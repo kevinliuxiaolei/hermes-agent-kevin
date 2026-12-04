@@ -1046,9 +1046,47 @@ def _gemini_prompt_block_marker(exc: Any) -> Optional[bool]:
     return True if is_block else None
 
 
+def _is_non_retryable_timeout(c: _Ctx) -> bool:
+    err_obj = _error_obj(c.body)
+    body_code = str(err_obj.get("code") or err_obj.get("type") or "").strip().lower()
+    if isinstance(c.body, dict) and c.body.get("retryable") is False:
+        return True
+    if c.code == "provider_timeout_non_retryable" or body_code == "provider_timeout_non_retryable":
+        return True
+    return (
+        ('"retryable":false' in c.msg or '"retryable": false' in c.msg)
+        and (
+            "print_timeout" in c.msg
+            or "print timeout" in c.msg
+            or "deadline_exceeded" in c.msg
+        )
+    )
+
+
 def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     """Highest-priority provider-specific shapes that a status code would misroute."""
     msg, status = c.msg, c.status_code
+    if status == 499 or c.code == "request_cancelled":
+        return _v(
+            _R.format_error,
+            retryable=False,
+            should_fallback=False,
+            error_context={"cancelled": True, "no_fallback": True, "hook_declines_fallback": True},
+        )
+    if getattr(c.error, "acp_transport", False) or c.code == "acp_transport_error":
+        return _v(
+            _R.timeout,
+            retryable=False,
+            should_fallback=True,
+            error_context={"acp_transport_failure": True},
+        )
+    if status in {408, 504} and _is_non_retryable_timeout(c):
+        return _v(
+            _R.timeout,
+            retryable=False,
+            should_fallback=False,
+            error_context={"no_fallback": True, "non_retryable_timeout": True, "hook_declines_fallback": True},
+        )
     # Deterministic for this context: another provider would receive the same connector result.
     if c.code == "data_policy_denied":
         return _v(_R.data_policy_denied, retryable=False, should_fallback=False)
@@ -1612,6 +1650,8 @@ def _classify_400(c: _Ctx) -> Verdict:
     # 400 whose wording a proxy stripped would fall through to format_error.
     if code in _MEMORY_CEILING_ERROR_CODES:
         return _V_OVERLOADED
+    if code in {"model_not_found", "model_not_available", "invalid_model"}:
+        return _V_MODEL_NOT_FOUND
     if _account_gates_model(msg):
         return _V_MODEL_ENTITLEMENT
     verdict = _first_match(msg, _400_TAIL_RULES)

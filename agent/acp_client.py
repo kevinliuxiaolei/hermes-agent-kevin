@@ -30,7 +30,7 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NoReturn
 
 from agent.acp_openai_bridge import (
     completion_to_stream_chunks as _completion_to_stream_chunks,
@@ -61,6 +61,88 @@ _INITIALIZE_PARAMS = {
     "clientCapabilities": {"fs": {"readTextFile": True, "writeTextFile": True}},
     "clientInfo": {"name": "hermes-agent", "title": "Hermes Agent", "version": "0.0.0"},
 }
+
+
+class ACPProviderError(RuntimeError):
+    """Typed RuntimeError carrying structured JSON-RPC error metadata from ACP."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        error_type: str = "",
+        provider: str = "",
+        model: str = "",
+        scope: str = "",
+        retry_at: float | None = None,
+        request_id: str | None = None,
+        method: str = "",
+        acp_code: Any = None,
+        acp_transport: bool = False,
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        parsed_status = None
+        if status_code is not None and not isinstance(status_code, bool):
+            try:
+                candidate = int(status_code)
+                if 100 <= candidate < 600:
+                    parsed_status = candidate
+            except (TypeError, ValueError):
+                parsed_status = None
+        self.status_code: int | None = parsed_status
+        self.error_type: str = str(error_type or "").strip()
+        self.provider: str = str(provider or "").strip()
+        self.model: str = str(model or "").strip()
+        self.scope: str = str(scope or "").strip()
+        self.retry_at: float | None = None
+        if retry_at is not None:
+            try:
+                val = float(retry_at)
+                if val > 0:
+                    self.retry_at = val
+            except (TypeError, ValueError):
+                pass
+        self.request_id: str | None = str(request_id) if request_id is not None else None
+        self.acp_method: str = str(method or "").strip()
+        self.acp_code: Any = acp_code
+        self.acp_transport: bool = bool(acp_transport)
+
+        err_obj: dict[str, Any] = {"message": message}
+        if self.error_type:
+            err_obj["code"] = self.error_type
+            err_obj["type"] = self.error_type
+        if self.provider:
+            err_obj["provider"] = self.provider
+        if self.model:
+            err_obj["model"] = self.model
+        if self.scope:
+            err_obj["scope"] = self.scope
+        if self.retry_at is not None:
+            err_obj["reset_at"] = self.retry_at
+            err_obj["retry_at"] = self.retry_at
+        if self.request_id:
+            err_obj["request_id"] = self.request_id
+
+        body: dict[str, Any] = {"error": err_obj}
+        if isinstance(data, dict):
+            for k, v in data.items():
+                if k not in body:
+                    body[k] = v
+        if self.retry_at is not None:
+            body.setdefault("reset_at", self.retry_at)
+        self.body: dict[str, Any] = body
+
+
+class ACPTransportError(ACPProviderError):
+    """Typed error for ACP process spawn/exit/protocol transport failures."""
+
+    def __init__(self, message: str, **kwargs: Any) -> None:
+        kwargs.setdefault("status_code", 503)
+        kwargs.setdefault("error_type", "acp_transport_error")
+        kwargs["acp_transport"] = True
+        super().__init__(message, **kwargs)
 def _acp_supported(command: str, args: list[str]) -> bool | None:
     """Tri-state ``--acp`` probe (a CLI without the flag exits 1 and the parent would wait the
     full child timeout for stdout that never arrives). True = help advertises --acp; False =
@@ -372,11 +454,36 @@ class ACPClient:
         for proc in procs:
             self._terminate_process(proc)
 
+    def _build_prompt_text(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: Any = None,
+    ) -> str:
+        return _format_messages_as_prompt(messages, model=model, tools=tools, tool_choice=tool_choice)
+
+    def _build_prompt_params(
+        self,
+        session_id: str,
+        prompt_text: str,
+        *,
+        timeout_seconds: float,
+    ) -> dict[str, Any]:
+        return {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]}
+
+    def _raise_jsonrpc_error(self, method: str, err: Any, request_id: Any) -> NoReturn:
+        raise RuntimeError(self._request_error(method, err))
+
+    def _wrap_transport_error(self, message: str) -> Exception:
+        return RuntimeError(message)
+
     def _create_chat_completion(
         self, *, model: str | None = None, messages: list[dict[str, Any]] | None = None, timeout: float | None = None,
         tools: list[dict[str, Any]] | None = None, tool_choice: Any = None, stream: bool = False, **_: Any,
     ) -> Any:
-        prompt_text = _format_messages_as_prompt(messages or [], model=model, tools=tools, tool_choice=tool_choice)
+        prompt_text = self._build_prompt_text(messages or [], model=model, tools=tools, tool_choice=tool_choice)
         response_text, reasoning = self._run_prompt(prompt_text, timeout_seconds=_effective_timeout(timeout), model=model)
         tool_calls, cleaned_text = _extract_tool_calls_from_text(response_text)
         message = SimpleNamespace(
@@ -395,7 +502,7 @@ class ACPClient:
         # never arrives). ``None`` falls through to the spawn's established start error.
         if _acp_supported(self._acp_command, self._acp_args) is False:
             preview = " ".join(self._acp_args[:3]) if self._acp_args else "(none)"
-            raise RuntimeError(
+            raise self._wrap_transport_error(
                 f"ACP transport not supported by '{self._acp_command}': `{preview}` is rejected as an unknown option. This "
                 "usually means the CLI is an older release (e.g. Claude Code v2.x) or a different tool than expected. "
                 + self.unsupported_transport_hint
@@ -411,11 +518,11 @@ class ACPClient:
                 creationflags=windows_hide_flags(),
             )
         except FileNotFoundError as exc:
-            raise RuntimeError(
+            raise self._wrap_transport_error(
                 f"Could not start {self.label} command '{self._acp_command}'. {self._missing_command_hint()}") from exc
         if proc.stdin is None or proc.stdout is None:
             proc.kill()
-            raise RuntimeError(f"{self.label} process did not expose stdin/stdout pipes.")
+            raise self._wrap_transport_error(f"{self.label} process did not expose stdin/stdout pipes.")
         with self._active_process_lock:
             self._active_processes.add(proc)
             self.is_closed = False
@@ -474,7 +581,7 @@ class ACPClient:
                 ) or msg.get("id") != request_id:
                     continue
                 if "error" in msg:
-                    raise RuntimeError(self._request_error(method, msg.get("error") or {}))
+                    self._raise_jsonrpc_error(method, msg.get("error") or {}, request_id)
                 return msg.get("result")
             if proc.poll() is not None:
                 # The pump can still hold the crash text when poll() first sees the exit; reading
@@ -482,15 +589,15 @@ class ACPClient:
                 stderr_pump.join(timeout=1.0)
                 stderr_text = "\n".join(stderr_tail).strip()
                 if (vendor_error := self.early_exit_error(stderr_text)) is not None:
-                    raise RuntimeError(vendor_error)
-                raise RuntimeError(f"{self.label} process exited early: {stderr_text or f'exit code {proc.returncode}'}")
+                    raise self._wrap_transport_error(vendor_error)
+                raise self._wrap_transport_error(f"{self.label} process exited early: {stderr_text or f'exit code {proc.returncode}'}")
             raise TimeoutError(f"Timed out waiting for {self.label} response to {method}.")
 
         try:
             _request("initialize", _INITIALIZE_PARAMS)
             session = _request("session/new", {"cwd": self._acp_cwd, "mcpServers": []}) or {}
             if not str(session.get("sessionId") or "").strip():
-                raise RuntimeError(f"{self.label} did not return a sessionId.")
+                raise self._wrap_transport_error(f"{self.label} did not return a sessionId.")
             yield session, _request
         finally:
             self._release_process(proc)
@@ -522,7 +629,7 @@ class ACPClient:
                                    self.label, requested_model, exc)
             text_parts: list[str] = []
             reasoning_parts: list[str] = []
-            prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]}
+            prompt = self._build_prompt_params(session_id, prompt_text, timeout_seconds=timeout_seconds)
             _request("session/prompt", prompt, text_parts=text_parts, reasoning_parts=reasoning_parts)
             return "".join(text_parts), "".join(reasoning_parts)
 

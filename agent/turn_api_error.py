@@ -130,6 +130,14 @@ def handle_api_error(
         base_url=str(getattr(agent, "base_url", "") or ""),
         api_key=getattr(agent, "api_key", None),
     )
+    if getattr(classified, "error_context", None) and classified.error_context.get("acp_transport_failure"):
+        _failed_acp_provider = str(getattr(agent, "provider", "") or "").strip().lower()
+        if _failed_acp_provider:
+            _failed_set = getattr(agent, "_turn_failed_acp_transports", None)
+            if not isinstance(_failed_set, set):
+                _failed_set = set()
+                agent._turn_failed_acp_transports = _failed_set
+            _failed_set.add(_failed_acp_provider)
     logger.debug(
         "Error classified: reason=%s status=%s retryable=%s compress=%s rotate=%s fallback=%s",
         classified.reason.value, classified.status_code,
@@ -311,7 +319,12 @@ def settle_unrecovered_error(
         classified.reason == FailoverReason.reasoning_mandatory
         and getattr(_retry, "reasoning_mandatory_retry_visit", None) == route_visit(agent)
     )
-    _hook_declines_fallback = bool((getattr(classified, "error_context", None) or {}).get("hook_declines_fallback"))
+    _err_ctx = getattr(classified, "error_context", None) or {}
+    _hook_declines_fallback = bool(
+        _err_ctx.get("hook_declines_fallback")
+        or _err_ctx.get("no_fallback")
+        or _err_ctx.get("cancelled")
+    )
     is_client_error = (
         is_local_validation_error
         or shrink_spent

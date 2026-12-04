@@ -1895,7 +1895,7 @@ def route_classified_error(
         parse_available_output_tokens_from_error(error_msg)
         if classified.reason == FailoverReason.rate_limit else None
     )
-    _is_transport_failure = classified.reason in _TRANSPORT_FAILURE_REASONS
+    _is_transport_failure = classified.retryable and classified.reason in _TRANSPORT_FAILURE_REASONS
     # Z.AI overload 429s classify `overloaded`, which `is_rate_limited` excludes. Detect
     # directly so the long backoff runs, and raise the ceiling to reach it.
     _is_zai_coding_overload = is_zai_coding_overload_error(base_url=str(base_url), model=model, error=api_error)
@@ -1905,7 +1905,7 @@ def route_classified_error(
     _should_fallback = (
         (is_rate_limited and _wrapped_output_cap_budget is None)
         or (_is_transport_failure and retry_count >= 2)
-    ) and not _err_ctx.get("usage_window") and not _err_ctx.get("hook_declines_fallback")  # never switch models on a plan limit or hook opt-out
+    ) and not _err_ctx.get("usage_window") and not _err_ctx.get("hook_declines_fallback") and not _err_ctx.get("no_fallback") and not _err_ctx.get("cancelled")  # never switch models on a plan limit or hook opt-out
     if _should_fallback and agent._fallback_index < len(agent._fallback_chain):
         # No eager fallback while credential pool rotation may recover. Exception: an
         # upstream-aggregator 429 — the pool can't help, always fall back.

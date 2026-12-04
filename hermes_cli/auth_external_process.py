@@ -29,7 +29,15 @@ def resolve_external_process_command(command: str) -> Optional[str]:
         # An operator-configured relative path (./bin/agent) means the launch cwd, as it did
         # under shutil.which; anchor it so the resolver's absolute-only explicit check accepts it.
         lookup = os.path.abspath(os.path.expandvars(os.path.expanduser(command)))
-    found = locate_command(lookup, known_dirs=user_local_bin()).command
+    known_dirs = tuple(user_local_bin())
+    try:
+        from hermes_constants import get_hermes_home
+        hermes_bin = str(get_hermes_home() / "bin")
+        if hermes_bin not in known_dirs:
+            known_dirs = (*known_dirs, hermes_bin)
+    except Exception:
+        pass
+    found = locate_command(lookup, known_dirs=known_dirs).command
     if found:
         # Known dirs are written with "/" (%USERPROFILE%/.local/bin); normalize so a Windows hit
         # reads as one native path in status and in the spawned argv.
