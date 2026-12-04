@@ -978,6 +978,12 @@ def restore_primary_runtime(agent) -> bool:
         agent._rate_limited_until = 0
     if getattr(agent, "_rate_limited_until", 0) > hermes_time.deadline_clock():
         return False  # primary still in rate-limit cooldown, stay on fallback
+    try:
+        from agent.route_health import is_route_blocked
+        if primary_provider and primary_model and is_route_blocked(primary_provider, primary_model).blocked:
+            return False  # primary still blocked by external route-health / AGY slot cooldown
+    except Exception:
+        pass
     blocked, prefetched_pool, prefetched = _primary_reset_gate_blocks(
         agent, rt, primary_provider, primary_runtime_base_url, _matches_primary, _load_primary_pool
     )

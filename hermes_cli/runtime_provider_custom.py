@@ -259,6 +259,21 @@ def builtin_named_entries(requested_norm: str, providers: dict[str, Any]) -> dic
     return {k: v for k, v in providers.items() if isinstance(k, str) and _normalize_custom_provider_name(k) == requested_norm}
 
 
+def _is_external_process_entry(name: str, entry: dict[str, Any]) -> bool:
+    """True when a ``providers:`` entry tunes an ``external_process``/``acp://`` provider (not an HTTP endpoint)."""
+    url = _entry_url(entry).strip().lower()
+    if url.startswith(("acp://", "acp+tcp://")):
+        return True
+    try:
+        from providers import get_provider_profile
+        prof = get_provider_profile(str(name or "").strip().lower())
+        if prof is not None and prof.auth_type == "external_process":
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def builtin_name_user_entry(name: str, providers: Any) -> Optional[str]:
     """Config key of the enabled ``providers:`` entry a bare built-in ``name`` routes to, else None.
     The one predicate the switch, the dashboard save and doctor read, so validation and the next
@@ -268,7 +283,8 @@ def builtin_name_user_entry(name: str, providers: Any) -> Optional[str]:
     if not wanted or wanted == "auto" or not isinstance(providers, dict) or not _shadowed_by_builtin(wanted):
         return None
     return next((k for k, v in builtin_named_entries(wanted, providers).items()
-                 if isinstance(v, dict) and is_provider_enabled(v) and _entry_url(v)), None)
+                 if isinstance(v, dict) and is_provider_enabled(v) and _entry_url(v)
+                 and not _is_external_process_entry(k, v)), None)
 
 
 def persisted_provider_id(provider: str, providers: Any) -> str:
@@ -288,6 +304,8 @@ def _match_new_style_provider(
     for ep_name, entry in providers.items():
         # ``providers.<name>.enabled: false`` entries stay in config but are invisible here.
         if not isinstance(entry, dict) or not is_provider_enabled(entry):
+            continue
+        if _is_external_process_entry(ep_name, entry):
             continue
         if requested_norm not in custom_provider_aliases(str(entry.get("name", "") or ep_name), str(ep_name)):
             continue

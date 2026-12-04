@@ -167,7 +167,15 @@ class GatewayAgentCacheMixin:
             for k in ("model", "provider", "base_url", "api_mode", "requested_provider")
             if persisted.get(k) not in (None, "")
         }
-        provider = persisted.get("provider")
+        provider = override.get("provider")
+        if isinstance(provider, str) and provider.strip().lower().startswith("custom:"):
+            base_low = str(override.get("base_url") or "").strip().lower()
+            candidate = provider.strip()[len("custom:"):].strip()
+            if base_low.startswith(("acp://", "acp+tcp://")):
+                provider = candidate
+                override["provider"] = candidate
+                if str(override.get("requested_provider") or "").strip().lower().startswith("custom:"):
+                    override["requested_provider"] = candidate
         from hermes_cli.runtime_provider import is_foreign_provider_endpoint
         if is_foreign_provider_endpoint(provider, override.get("base_url")):
             override["base_url"] = None  # left over from a switch that kept the previous provider's URL

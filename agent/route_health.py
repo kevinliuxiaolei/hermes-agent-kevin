@@ -191,14 +191,32 @@ def is_route_blocked(
 
     provider_s = str(provider or "").strip()
     model_s = str(model or "").strip()
+    now_dt = now or _now_utc()
     record = _record_for(provider_s, model_s, path=path)
     if not record:
+        if path is None and provider_s and model_s:
+            try:
+                from providers import get_provider_profile
+                profile = get_provider_profile(provider_s)
+                check_fn = getattr(profile, "check_route_health", None)
+                if callable(check_fn):
+                    blocked, cooldown_until, reason = check_fn(model_s, now=now_dt)
+                    if blocked:
+                        return RouteBlock(
+                            True,
+                            provider_s,
+                            model_s,
+                            status="cooldown",
+                            reason=reason or "provider slot cooldown",
+                            cooldown_until=cooldown_until,
+                        )
+            except Exception:
+                pass
         return RouteBlock(False, provider_s, model_s)
 
     status = str(record.get("status") or "unknown").strip().lower()
     reason = str(record.get("reason") or status).strip() or status
     cooldown_until = _parse_dt(record.get("cooldown_until"))
-    now_dt = now or _now_utc()
 
     if status == "cooldown":
         if cooldown_until is not None and now_dt < cooldown_until:

@@ -322,7 +322,13 @@ class ClientLifecycleMixin:
         try:
             client = getattr(self, "client", None)
             if client is not None:
-                drained += self._force_close_tcp_sockets(client)
+                if callable(getattr(type(client), "cancel", None)):
+                    try:
+                        client.cancel(reason=reason)
+                    except TypeError:
+                        client.cancel()
+                else:
+                    drained += self._force_close_tcp_sockets(client)
         except Exception:
             logger.debug("Abandoned-worker drain: shared client sweep failed", exc_info=True)
         # Cached per-request wire clients: abort (shutdown + poison the reuse slot) so the unwinding
@@ -498,7 +504,10 @@ class ClientLifecycleMixin:
         try:
             # Non-HTTP providers cancel without closing owner-thread file descriptors.
             if callable(getattr(type(client), "cancel", None)):
-                client.cancel()
+                try:
+                    client.cancel(reason=reason)
+                except TypeError:
+                    client.cancel()
                 return
             shutdown_count = self._force_close_tcp_sockets(client)
             # Zero sockets shut down means the worker stays blocked — WARN, not success.

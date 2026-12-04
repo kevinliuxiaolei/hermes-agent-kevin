@@ -295,4 +295,26 @@ def nous_rate_limit_guard(
                 }, FailoverReason.rate_limit.value, True))
         except Exception:
             pass  # Never let rate guard break the agent loop
+    if getattr(agent, "_fallback_chain", None) and not getattr(agent, "_fallback_activated", False):
+        try:
+            from agent.route_health import is_route_blocked
+            provider_s = str(getattr(agent, "provider", "") or "").strip()
+            model_s = str(getattr(agent, "model", "") or "").strip()
+            if provider_s and model_s:
+                block = is_route_blocked(provider_s, model_s)
+                if block.blocked:
+                    reason = FailoverReason.auth if block.status == "auth_failed" else FailoverReason.rate_limit
+                    reset_at = block.cooldown_until.timestamp() if block.cooldown_until else None
+                    if agent._try_activate_fallback(reason=reason, reset_at=reset_at):
+                        logger.warning(
+                            "%sPrimary route %s/%s skipped by route-health (%s) — switched to fallback",
+                            agent.log_prefix, provider_s, model_s, block.reason,
+                        )
+                        active_system_prompt = _arm_fallback_restart(
+                            agent, api_messages, active_system_prompt, _retry)
+                        retry_count = 0
+                        compression_attempts = 0
+                        return _verdict("break")
+        except Exception:
+            pass  # Fail-open: never let route-health guard break the agent loop
     return _verdict("fallthrough")
