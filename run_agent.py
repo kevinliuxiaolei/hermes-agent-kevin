@@ -570,7 +570,13 @@ class AIAgent(
         """Per-call request timeout: per-model ``timeout_seconds`` > provider ``request_timeout_seconds`` >
         ``HERMES_API_TIMEOUT`` > 1800s."""
         cfg = get_provider_request_timeout(self.provider, self.model)
-        return cfg if cfg is not None else env_float("HERMES_API_TIMEOUT", 1800.0)
+        timeout = cfg if cfg is not None else env_float("HERMES_API_TIMEOUT", 1800.0)
+        run_budget = getattr(self, "run_budget_seconds", None)
+        started = getattr(self, "_run_budget_started_at", None)
+        if run_budget and started:
+            remaining = float(run_budget) - (time.time() - float(started))
+            timeout = min(timeout, max(5.0, remaining))
+        return timeout
 
     def _resolved_api_call_stale_timeout_base(self) -> tuple[float, bool]:
         """Base non-stream stale timeout: per-model ``stale_timeout_seconds`` > provider-wide >

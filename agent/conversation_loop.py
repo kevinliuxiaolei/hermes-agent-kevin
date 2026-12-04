@@ -1584,6 +1584,47 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
     Returns a turn result dict when a phase ends the turn, else None once the loop is left
     (success, a restart armed on ``s._retry``, interrupt, or retries exhausted)."""
     while s.retry_count < s.max_retries:
+        _run_budget = getattr(agent, "run_budget_seconds", None)
+        _budget_started = getattr(agent, "_run_budget_started_at", None)
+        if _run_budget and _budget_started and (time.time() - float(_budget_started)) >= float(_run_budget):
+            _budget_msg = f"Turn wall-clock budget ({float(_run_budget):.1f}s) expired before API call."
+            logger.warning(
+                "%sTurn wall-clock budget (%.1fs) expired before API call",
+                agent.log_prefix,
+                float(_run_budget),
+            )
+            agent._flush_status_buffer()
+            agent._persist_session(s.messages, s.conversation_history)
+            return {
+                "final_response": _budget_msg,
+                "messages": s.messages,
+                "api_calls": s.api_call_count,
+                "completed": False,
+                "failed": True,
+                "error": _budget_msg,
+                "failure_reason": "timeout",
+            }
+        _max_route_attempts = getattr(agent, "_max_route_attempts", None)
+        if isinstance(_max_route_attempts, int) and _max_route_attempts > 0:
+            if int(getattr(agent, "_turn_route_attempts", 0) or 0) >= _max_route_attempts:
+                _route_msg = f"Max route attempts ({_max_route_attempts}) reached for this request."
+                logger.warning(
+                    "%sMax route attempts (%d) reached for this request",
+                    agent.log_prefix,
+                    _max_route_attempts,
+                )
+                agent._flush_status_buffer()
+                agent._persist_session(s.messages, s.conversation_history)
+                return {
+                    "final_response": _route_msg,
+                    "messages": s.messages,
+                    "api_calls": s.api_call_count,
+                    "completed": False,
+                    "failed": True,
+                    "error": _route_msg,
+                    "failure_reason": "rate_limit",
+                }
+        agent._turn_route_attempts = int(getattr(agent, "_turn_route_attempts", 0) or 0) + 1
         _ng = _run_phase(nous_rate_limit_guard, agent, s)
         if _ng.action == "return":
             return _ng.result
@@ -1735,6 +1776,10 @@ def _run_conversation_turn(
     agent._compression_adoption_failed = False
     agent._ephemeral_reasoning_off = False
     agent._auth_pool_refresh_counts = {}
+    agent._turn_route_attempts = 0
+    agent._turn_fallback_activations = 0
+    agent._turn_failed_acp_transports = set()
+    _reset_route_budget_on_next_iter = True
     agent._last_turn_usage = None
 
     s = _LoopState(
@@ -1749,6 +1794,10 @@ def _run_conversation_turn(
     if _prelude_action == "return":
         return _prelude_result
     while _prelude_action != "break" and allows_another_model_call(agent, s.api_call_count):
+        if _reset_route_budget_on_next_iter:
+            agent._turn_route_attempts = 0
+            agent._turn_fallback_activations = 0
+        _reset_route_budget_on_next_iter = True
         if _run_phase(begin_iteration, agent, s).action == "break":
             break
         _run_phase(prepare_iteration, agent, s)
@@ -1775,6 +1824,7 @@ def _run_conversation_turn(
         if _rs.action == "break":
             break
         if _rs.action == "continue":
+            _reset_route_budget_on_next_iter = False
             continue
 
         try:
