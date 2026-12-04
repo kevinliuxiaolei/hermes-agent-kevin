@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
-from agent.acp_client import ACPClient, ACPProviderError, ACPTransportError
 from hermes_constants import get_hermes_home
 from providers import register_provider
 from providers.base import ProviderProfile
+
+if TYPE_CHECKING:
+    from agent.acp_client import ACPClient, ACPProviderError, ACPTransportError
 
 
 _DYNAMIC_ALIASES = {
@@ -21,121 +23,140 @@ _DYNAMIC_ALIASES = {
     "agy-gemini-pro-high-latest": "gemini-3.1-pro-high",
 }
 
+_CLIENT_CLS = None
 
-class AntigravityACPClient(ACPClient):
-    """ACP stdio client tailored for ``agy_acp_bridge.py``.
 
-    Preserves the bridge's prompt model-hint line, ``timeoutSeconds`` param,
-    structured ``ACPProviderError`` / ``ACPTransportError`` metadata, and skips
-    ``session/set_model`` (which ``agy_acp_bridge.py`` does not implement).
-    """
+def _get_antigravity_acp_client_cls():
+    """Lazily define AntigravityACPClient so plugin registration never requires openai at import time."""
+    global _CLIENT_CLS
+    if _CLIENT_CLS is not None:
+        return _CLIENT_CLS
 
-    default_command = "agy_acp_bridge.py"
-    default_args: tuple[str, ...] = ()
-    command_env_vars = ("HERMES_ANTIGRAVITY_ACP_COMMAND", "ANTIGRAVITY_ACP_COMMAND")
-    args_env_var = "HERMES_ANTIGRAVITY_ACP_ARGS"
-    marker_base_url = "acp://antigravity"
-    placeholder_model = "antigravity-acp"
-    label = "Antigravity ACP"
+    from agent.acp_client import ACPClient, ACPProviderError, ACPTransportError
 
-    def _resolve_command(self) -> str:
-        configured = next(
-            (v for name in self.command_env_vars if (v := os.getenv(name, "").strip())),
-            "",
-        )
-        candidate = configured or self.default_command
-        try:
-            from hermes_cli.auth_external_process import resolve_external_process_command
-            resolved = resolve_external_process_command(candidate)
-            if resolved:
-                return resolved
-        except Exception:
-            pass
-        return candidate
+    class AntigravityACPClient(ACPClient):
+        """ACP stdio client tailored for ``agy_acp_bridge.py``.
 
-    def _build_prompt_text(
-        self,
-        messages: list[dict[str, Any]],
-        *,
-        model: str | None = None,
-        tools: list[dict[str, Any]] | None = None,
-        tool_choice: Any = None,
-    ) -> str:
-        prompt_text = super()._build_prompt_text(
-            messages, model=model, tools=tools, tool_choice=tool_choice
-        )
-        requested_model = str(model or "").strip()
-        if requested_model and requested_model != self.placeholder_model:
-            return f"Hermes requested model hint: {requested_model}\n\n{prompt_text}"
-        return prompt_text
+        Preserves the bridge's prompt model-hint line, ``timeoutSeconds`` param,
+        structured ``ACPProviderError`` / ``ACPTransportError`` metadata, and skips
+        ``session/set_model`` (which ``agy_acp_bridge.py`` does not implement).
+        """
 
-    def _build_prompt_params(
-        self,
-        session_id: str,
-        prompt_text: str,
-        *,
-        timeout_seconds: float,
-    ) -> dict[str, Any]:
-        params: dict[str, Any] = {
-            "sessionId": session_id,
-            "prompt": [{"type": "text", "text": prompt_text}],
-        }
-        if timeout_seconds and timeout_seconds > 0:
-            params["timeoutSeconds"] = round(float(timeout_seconds), 2)
-        return params
+        default_command = "agy_acp_bridge.py"
+        default_args: tuple[str, ...] = ()
+        command_env_vars = ("HERMES_ANTIGRAVITY_ACP_COMMAND", "ANTIGRAVITY_ACP_COMMAND")
+        args_env_var = "HERMES_ANTIGRAVITY_ACP_ARGS"
+        marker_base_url = "acp://antigravity"
+        placeholder_model = "antigravity-acp"
+        label = "Antigravity ACP"
 
-    def _raise_jsonrpc_error(self, method: str, err: Any, request_id: Any) -> NoReturn:
-        data = err.get("data") if isinstance(err, dict) and isinstance(err.get("data"), dict) else {}
-        err_msg = (err.get("message") if isinstance(err, dict) else None) or err
-        raise ACPProviderError(
-            f"{self.label} {method} failed: {err_msg}",
-            status_code=data.get("http_status"),
-            error_type=str(data.get("error_type") or ""),
-            provider=str(data.get("provider") or "antigravity-acp"),
-            model=str(data.get("model") or ""),
-            scope=str(data.get("scope") or ""),
-            retry_at=data.get("retry_at"),
-            request_id=data.get("request_id") or str(request_id),
-            method=method,
-            acp_code=err.get("code") if isinstance(err, dict) else None,
-            data=data,
-        )
-
-    def _wrap_transport_error(self, message: str) -> Exception:
-        return ACPTransportError(message, provider="antigravity-acp")
-
-    def _run_prompt(
-        self,
-        prompt_text: str,
-        *,
-        timeout_seconds: float,
-        model: str | None = None,
-    ) -> tuple[str, str]:
-        with self._session(timeout_seconds) as (session, _request):
-            session_id = str(session.get("sessionId") or "").strip()
-            text_parts: list[str] = []
-            reasoning_parts: list[str] = []
-            prompt = self._build_prompt_params(
-                session_id, prompt_text, timeout_seconds=timeout_seconds
+        def _resolve_command(self) -> str:
+            configured = next(
+                (v for name in self.command_env_vars if (v := os.getenv(name, "").strip())),
+                "",
             )
-            _request(
-                "session/prompt",
-                prompt,
-                text_parts=text_parts,
-                reasoning_parts=reasoning_parts,
+            candidate = configured or self.default_command
+            try:
+                from hermes_cli.auth_external_process import resolve_external_process_command
+                resolved = resolve_external_process_command(candidate)
+                if resolved:
+                    return resolved
+            except Exception:
+                pass
+            return candidate
+
+        def _build_prompt_text(
+            self,
+            messages: list[dict[str, Any]],
+            *,
+            model: str | None = None,
+            tools: list[dict[str, Any]] | None = None,
+            tool_choice: Any = None,
+        ) -> str:
+            prompt_text = super()._build_prompt_text(
+                messages, model=model, tools=tools, tool_choice=tool_choice
             )
-            response_text = "".join(text_parts)
-            reasoning_text = "".join(reasoning_parts)
-            if not response_text.strip() and not reasoning_text.strip():
-                raise ACPProviderError(
-                    "ACP session/prompt returned an empty response.",
-                    status_code=502,
-                    error_type="invalid_response",
-                    provider="antigravity-acp",
-                    model=str(model or ""),
-                    scope="none",
+            requested_model = str(model or "").strip()
+            if requested_model and requested_model != self.placeholder_model:
+                return f"Hermes requested model hint: {requested_model}\n\n{prompt_text}"
+            return prompt_text
+
+        def _build_prompt_params(
+            self,
+            session_id: str,
+            prompt_text: str,
+            *,
+            timeout_seconds: float,
+        ) -> dict[str, Any]:
+            params: dict[str, Any] = {
+                "sessionId": session_id,
+                "prompt": [{"type": "text", "text": prompt_text}],
+            }
+            if timeout_seconds and timeout_seconds > 0:
+                params["timeoutSeconds"] = round(float(timeout_seconds), 2)
+            return params
+
+        def _raise_jsonrpc_error(self, method: str, err: Any, request_id: Any) -> NoReturn:
+            data = err.get("data") if isinstance(err, dict) and isinstance(err.get("data"), dict) else {}
+            err_msg = (err.get("message") if isinstance(err, dict) else None) or err
+            raise ACPProviderError(
+                f"{self.label} {method} failed: {err_msg}",
+                status_code=data.get("http_status"),
+                error_type=str(data.get("error_type") or ""),
+                provider=str(data.get("provider") or "antigravity-acp"),
+                model=str(data.get("model") or ""),
+                scope=str(data.get("scope") or ""),
+                retry_at=data.get("retry_at"),
+                request_id=data.get("request_id") or str(request_id),
+                method=method,
+                acp_code=err.get("code") if isinstance(err, dict) else None,
+                data=data,
+            )
+
+        def _wrap_transport_error(self, message: str) -> Exception:
+            return ACPTransportError(message, provider="antigravity-acp")
+
+        def _run_prompt(
+            self,
+            prompt_text: str,
+            *,
+            timeout_seconds: float,
+            model: str | None = None,
+        ) -> tuple[str, str]:
+            with self._session(timeout_seconds) as (session, _request):
+                session_id = str(session.get("sessionId") or "").strip()
+                text_parts: list[str] = []
+                reasoning_parts: list[str] = []
+                prompt = self._build_prompt_params(
+                    session_id, prompt_text, timeout_seconds=timeout_seconds
                 )
-            return response_text, reasoning_text
+                _request(
+                    "session/prompt",
+                    prompt,
+                    text_parts=text_parts,
+                    reasoning_parts=reasoning_parts,
+                )
+                response_text = "".join(text_parts)
+                reasoning_text = "".join(reasoning_parts)
+                if not response_text.strip() and not reasoning_text.strip():
+                    raise ACPProviderError(
+                        "ACP session/prompt returned an empty response.",
+                        status_code=502,
+                        error_type="invalid_response",
+                        provider="antigravity-acp",
+                        model=str(model or ""),
+                        scope="none",
+                    )
+                return response_text, reasoning_text
+
+    _CLIENT_CLS = AntigravityACPClient
+    return _CLIENT_CLS
+
+
+def __getattr__(name: str) -> Any:
+    if name == "AntigravityACPClient":
+        return _get_antigravity_acp_client_cls()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _is_non_retryable_timeout_payload(body: Any, error_code: str, msg_lower: str) -> bool:
@@ -203,7 +224,7 @@ class AntigravityACPProfile(ProviderProfile):
         return 1_000_000
 
     def create_client(self, **client_kwargs: Any) -> AntigravityACPClient:
-        return AntigravityACPClient(**client_kwargs)
+        return _get_antigravity_acp_client_cls()(**client_kwargs)
 
     def classify_api_error(
         self,
