@@ -1492,21 +1492,24 @@ def list_picker_providers(
         agy["total_models"] = len(agy_models)
         by_slug["antigravity-acp"] = agy
         gemini_curated = [
-            "agy-gemini-flash-high-latest",
             "gemini-pro-orchestrator-neon",
             "gemini-pro-orchestrator",
             "gemini-pro-orchestrator-argon",
             "gemini-4-neon-high",
             "gemini-4-hydrogen-high",
-            "gemini-4-argon-high",
+            "gemini-4-carbon-high",
         ]
         gemini_models = list(gemini_curated)
         seen_gemini = {m.lower() for m in gemini_models}
         for model_id in agy_models:
             low = model_id.lower()
-            if low not in seen_gemini and (
-                re.fullmatch(r"gemini-(?:[4-9]|\d{2,})-[a-z0-9-]+-high", low)
-                or re.fullmatch(r"gemini-pro-orchestrator(?:-[a-z0-9-]+)?", low)
+            if (
+                low not in seen_gemini
+                and not low.startswith("gemini-4-argon-")
+                and (
+                    re.fullmatch(r"gemini-(?:[4-9]|\d{2,})-[a-z0-9-]+-high", low)
+                    or re.fullmatch(r"gemini-pro-orchestrator(?:-[a-z0-9-]+)?", low)
+                )
             ):
                 gemini_models.append(model_id)
                 seen_gemini.add(low)
@@ -1515,8 +1518,6 @@ def list_picker_providers(
         claude_curated = [
             "claude-opus-5-5-high",
             "claude-sonnet-5-5-high",
-            "claude-opus-4-6-thinking",
-            "claude-sonnet-4-6",
         ]
         claude_models = list(claude_curated)
         seen_claude = {m.lower() for m in claude_models}

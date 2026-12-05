@@ -30,10 +30,6 @@ _DEFAULT_FIELDS: tuple[str, ...] = ("model", "context_pct", "cwd")
 _SEP = " · "
 
 _PROVIDER_SHORT = (
-    ("volcengine-coding-plan", "coding"),
-    ("volcengine-agent-plan", "agent"),
-    ("volcengine-coding", "coding"),
-    ("volcengine-agent", "agent"),
     ("antigravity-acp", "agy"),
     ("agy", "agy"),
     ("openai-codex", "codex"),
@@ -53,11 +49,6 @@ def _provider_short(provider: Optional[str], base_url: Optional[str] = None) -> 
     if not p and not b:
         return ""
 
-    if p in {"", "custom"} and "ark.cn-beijing.volces.com" in b:
-        if "/api/plan/" in b or "/api/plan" == b or b.rstrip("/").endswith("/api/plan"):
-            return "agent"
-        if "/api/coding/" in b or "/api/coding" == b or b.rstrip("/").endswith("/api/coding"):
-            return "coding"
     if "acp://antigravity" in b:
         return "agy"
     if "chatgpt.com/backend-api/codex" in b or ("openai.com" in b and "codex" in b):
@@ -100,15 +91,11 @@ _AGY_MODEL_ALIASES: dict[str, str] = {
     "4-neon": "gemini-4-neon-high",
     "gemini-4-neon": "gemini-4-neon-high",
     "4c": "gemini-4-carbon-high",
+    "4-carbon": "gemini-4-carbon-high",
+    "gemini-4-carbon": "gemini-4-carbon-high",
     "4h": "gemini-4-hydrogen-high",
     "4-hydrogen": "gemini-4-hydrogen-high",
     "gemini-4-hydrogen": "gemini-4-hydrogen-high",
-    "4a": "gemini-4-argon-high",
-    "4-argon": "gemini-4-argon-high",
-    "gemini-4-argon": "gemini-4-argon-high",
-    "claude-sonnet": "claude-sonnet-4-6",
-    "claude-opus": "claude-opus-4-6-thinking",
-    "gpt-oss": "gpt-oss-120b-medium",
 }
 
 

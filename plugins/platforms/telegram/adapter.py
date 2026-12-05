@@ -4095,11 +4095,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     _MODEL_DISPLAY_LABELS: dict[str, str] = {
         # AGY Gemini
-        "agy-gemini-flash-high-latest": "Flash",
-        "agy-gemini-flash-medium-latest": "Flash Med",
-        "agy-gemini-flash-low-latest": "Flash Low",
-        "agy-gemini-flash-lite-latest": "Flash Lite",
-        "agy-gemini-pro-high-latest": "Pro",
         "gemini-4-neon-high": "4n Neon",
         "gemini-4-neon-xhigh": "4n XH",
         "gemini-4-neon-medium": "4n Med",
@@ -4108,40 +4103,23 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         "gemini-4-hydrogen-xhigh": "4h XH",
         "gemini-4-hydrogen-medium": "4h Med",
         "gemini-4-hydrogen-low": "4h Low",
-        "gemini-4-argon-high": "4a Argon",
-        "gemini-4-argon-medium": "4a Med",
-        "gemini-4-argon-low": "4a Low",
         "gemini-4-carbon-high": "4c Carbon",
         "gemini-4-carbon-medium": "4c Med",
         "gemini-4-carbon-low": "4c Low",
         "gemini-pro-orchestrator-neon": "o4n Neon",
         "gemini-pro-orchestrator": "o4c Carbon",
         "gemini-pro-orchestrator-argon": "o4a Argon",
-        "gemini-pro-orchestrator-g1-pro": "o4a Argon",
         "o4n": "o4n Neon",
         "o4c": "o4c Carbon",
         "o4a": "o4a Argon",
         "4n": "4n Neon",
         "4h": "4h Hydrogen",
-        "4a": "4a Argon",
         "4c": "4c Carbon",
         # Claude
         "claude-sonnet-5-5-high": "Sonnet 5.5",
         "claude-opus-5-5-high": "Opus 5.5",
-        "claude-sonnet-4-6": "Sonnet 4.6",
-        "claude-opus-4-6-thinking": "Opus 4.6",
-        "gpt-oss-120b-medium": "OSS 120B",
         # Codex
-        "gpt-5.6-sol": "5.6 Sol",
-        "gpt-5.6-sol-900k": "5.6 Sol 900k",
-        "gpt-5.6-terra": "5.6 Terra",
-        "gpt-5.6-terra-900k": "5.6 Terra 900k",
         "gpt-5.6-luna": "5.6 Luna",
-        "gpt-5.6-luna-900k": "5.6 Luna 900k",
-        "gpt-5.5": "GPT 5.5",
-        "gpt-5.4": "GPT 5.4",
-        "gpt-5.4-900k": "5.4 900k",
-        "gpt-5.4-mini": "5.4 Mini",
     }
 
     @staticmethod
@@ -4150,12 +4128,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         key = str(model_id).strip().lower()
         if key in TelegramAdapter._MODEL_DISPLAY_LABELS:
             return TelegramAdapter._MODEL_DISPLAY_LABELS[key]
-        if key.startswith("agy-gemini-") and key.endswith("-latest"):
-            core = key[len("agy-gemini-") : -len("-latest")]
-            label = core.replace("-", " ").title().replace(" Medium", " Med")
-            if label.endswith(" High"):
-                label = label[:-len(" High")]
-            return label
         import re as _re
         orch_match = _re.fullmatch(r"gemini-pro-orchestrator-([a-z0-9-]+)", key)
         if orch_match:

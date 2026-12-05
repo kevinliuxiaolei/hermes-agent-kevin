@@ -360,7 +360,7 @@ async def test_virtual_agy_row_switches_with_concrete_provider_slug():
             "slug": "agy-oss-claude",
             "provider_slug": "antigravity-acp",
             "name": "Claude",
-            "models": ["claude-sonnet-4-6"],
+            "models": ["claude-sonnet-5-5-high"],
             "total_models": 1,
         }],
         "current_model": "gemini-4-hydrogen-high",
@@ -379,7 +379,7 @@ async def test_virtual_agy_row_switches_with_concrete_provider_slug():
     await adapter._handle_model_picker_callback(query, "mp:agy-oss-claude", "12345")
     await adapter._handle_model_picker_callback(query, "mm:0", "12345")
 
-    selected.assert_awaited_once_with("12345", "claude-sonnet-4-6", "antigravity-acp")
+    selected.assert_awaited_once_with("12345", "claude-sonnet-5-5-high", "antigravity-acp")
     assert "12345:7:42" not in adapter._model_picker_state
 
 
@@ -388,8 +388,6 @@ def test_display_model_label_neon_and_future_models():
     assert TelegramAdapter._display_model_label("4n") == "4n Neon"
     assert TelegramAdapter._display_model_label("gemini-4-hydrogen-high") == "4h Hydrogen"
     assert TelegramAdapter._display_model_label("4h") == "4h Hydrogen"
-    assert TelegramAdapter._display_model_label("gemini-4-argon-high") == "4a Argon"
-    assert TelegramAdapter._display_model_label("4a") == "4a Argon"
     assert TelegramAdapter._display_model_label("gemini-4-carbon-high") == "4c Carbon"
     assert TelegramAdapter._display_model_label("4c") == "4c Carbon"
     assert TelegramAdapter._display_model_label("gemini-pro-orchestrator-neon") == "o4n Neon"
@@ -399,7 +397,6 @@ def test_display_model_label_neon_and_future_models():
     assert TelegramAdapter._display_model_label("o4n") == "o4n Neon"
     assert TelegramAdapter._display_model_label("o4c") == "o4c Carbon"
     assert TelegramAdapter._display_model_label("o4a") == "o4a Argon"
-    assert TelegramAdapter._display_model_label("agy-gemini-flash-high-latest") == "Flash"
     assert TelegramAdapter._display_model_label("gemini-4-xenon-high") == "4 Xenon"
     assert TelegramAdapter._display_model_label("gemini-4-xenon-xhigh") == "4 Xenon XH"
     assert TelegramAdapter._display_model_label("claude-opus-5-5-high") == "Opus 5.5"

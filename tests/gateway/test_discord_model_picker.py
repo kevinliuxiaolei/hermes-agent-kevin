@@ -90,11 +90,11 @@ async def test_virtual_agy_row_switches_with_concrete_provider_slug():
         providers=[{
             "slug": "agy-oss-claude",
             "provider_slug": "antigravity-acp",
-            "name": "AGY OSS/Claude",
-            "models": ["claude-sonnet-4-6"],
+            "name": "AGY Claude",
+            "models": ["claude-sonnet-5-5-high"],
             "total_models": 1,
         }],
-        current_model="gemini-3.7-flash-high",
+        current_model="gemini-4-hydrogen-high",
         current_provider="antigravity-acp",
         session_key="session-1",
         on_model_selected=selected,
@@ -104,7 +104,7 @@ async def test_virtual_agy_row_switches_with_concrete_provider_slug():
     interaction = SimpleNamespace(
         user=SimpleNamespace(id=123),
         channel_id=456,
-        data={"values": ["claude-sonnet-4-6"]},
+        data={"values": ["claude-sonnet-5-5-high"]},
         response=SimpleNamespace(
             defer=AsyncMock(), send_message=AsyncMock(), edit_message=AsyncMock(),
         ),
@@ -114,5 +114,5 @@ async def test_virtual_agy_row_switches_with_concrete_provider_slug():
     await view._on_model_selected(interaction)
 
     selected.assert_awaited_once_with(
-        "456", "claude-sonnet-4-6", "antigravity-acp"
+        "456", "claude-sonnet-5-5-high", "antigravity-acp"
     )
