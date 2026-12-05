@@ -57,7 +57,6 @@ def test_neon_and_future_discovered_high_models_auto_surface():
     assert result[0]["models"] == [
         "gemini-pro-orchestrator-neon",
         "gemini-pro-orchestrator",
-        "gemini-pro-orchestrator-argon",
         "gemini-4-neon-high",
         "gemini-4-hydrogen-high",
         "gemini-4-carbon-high",

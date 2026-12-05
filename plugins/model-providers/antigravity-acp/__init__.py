@@ -21,10 +21,8 @@ if TYPE_CHECKING:
 _STATIC_MODEL_LABELS: dict[str, str] = {
     "gemini-pro-orchestrator-neon": "Orchestrator (Neon)",
     "gemini-pro-orchestrator": "Orchestrator (Carbon)",
-    "gemini-pro-orchestrator-argon": "Orchestrator (Argon)",
     "o4n": "Orchestrator (Neon)",
     "o4c": "Orchestrator (Carbon)",
-    "o4a": "Orchestrator (Argon)",
     "4n": "Gemini 4 Neon (High)",
     "4-neon": "Gemini 4 Neon (High)",
     "gemini-4-neon": "Gemini 4 Neon (High)",
@@ -416,7 +414,6 @@ antigravity_acp = AntigravityACPProfile(
     static_models=(
         "gemini-pro-orchestrator-neon",
         "gemini-pro-orchestrator",
-        "gemini-pro-orchestrator-argon",
         "gemini-4-neon-high",
         "gemini-4-hydrogen-high",
         "gemini-4-carbon-high",
@@ -426,7 +423,6 @@ antigravity_acp = AntigravityACPProfile(
     fallback_models=(
         "gemini-pro-orchestrator-neon",
         "gemini-pro-orchestrator",
-        "gemini-pro-orchestrator-argon",
         "gemini-4-neon-high",
         "gemini-4-hydrogen-high",
         "gemini-4-carbon-high",

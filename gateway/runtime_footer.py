@@ -86,7 +86,6 @@ _AGY_AUTH_EMAIL_RE = re.compile(
 _AGY_MODEL_ALIASES: dict[str, str] = {
     "o4n": "gemini-pro-orchestrator-neon",
     "o4c": "gemini-pro-orchestrator",
-    "o4a": "gemini-pro-orchestrator-argon",
     "4n": "gemini-4-neon-high",
     "4-neon": "gemini-4-neon-high",
     "gemini-4-neon": "gemini-4-neon-high",
