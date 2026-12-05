@@ -2,15 +2,15 @@ from unittest.mock import patch
 from hermes_cli.model_switch_providers import list_picker_providers
 
 MODELS = [
-    "agy-gemini-flash-high-latest",
     "gemini-4-hydrogen-high",
-    "gemini-4-argon-high",
+    "gemini-4-carbon-high",
     "claude-opus-5-5-high",
     "claude-sonnet-5-5-high",
+    "gpt-oss-120b-medium",
+    "agy-gemini-flash-high-latest",
+    "gemini-4-argon-high",
     "claude-opus-4-6-thinking",
     "claude-sonnet-4-6",
-    "gpt-oss-120b-medium",
-    "agy-gemini-pro-high-latest",
 ]
 
 
@@ -24,8 +24,8 @@ def test_three_families_exclude_retired_models():
          patch("hermes_cli.models.provider_model_ids", return_value=MODELS):
         result = list_picker_providers(current_provider="openai-codex", current_model="gpt-6.2-sol")
     assert [r["name"] for r in result] == ["Codex", "Gemini", "Claude"]
-    assert result[1]["models"] == MODELS[:3]
-    assert result[2]["models"] == MODELS[3:7]
+    assert result[1]["models"] == ["gemini-4-hydrogen-high", "gemini-4-carbon-high"]
+    assert result[2]["models"] == ["claude-opus-5-5-high", "claude-sonnet-5-5-high"]
     assert result[1]["provider_slug"] == result[2]["provider_slug"] == "antigravity-acp"
 
 
@@ -55,19 +55,16 @@ def test_neon_and_future_discovered_high_models_auto_surface():
          patch("hermes_cli.models.provider_model_ids", return_value=extended):
         result = list_picker_providers(current_provider="openai-codex", current_model="gpt-6.2-sol")
     assert result[0]["models"] == [
-        "agy-gemini-flash-high-latest",
         "gemini-pro-orchestrator-neon",
         "gemini-pro-orchestrator",
         "gemini-pro-orchestrator-argon",
         "gemini-4-neon-high",
         "gemini-4-hydrogen-high",
-        "gemini-4-argon-high",
+        "gemini-4-carbon-high",
         "gemini-4-xenon-high",
     ]
     assert result[1]["models"] == [
         "claude-opus-5-5-high",
         "claude-sonnet-5-5-high",
-        "claude-opus-4-6-thinking",
-        "claude-sonnet-4-6",
         "claude-opus-6-0-high",
     ]

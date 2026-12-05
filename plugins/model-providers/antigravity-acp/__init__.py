@@ -18,32 +18,10 @@ if TYPE_CHECKING:
     from agent.acp_client import ACPClient, ACPProviderError, ACPTransportError
 
 
-_DYNAMIC_ALIASES = {
-    "agy-gemini-flash-high-latest": "gemini-3.7-flash-high",
-    "agy-gemini-flash-medium-latest": "gemini-3.7-flash-medium",
-    "agy-gemini-flash-low-latest": "gemini-3.7-flash-low",
-    "agy-gemini-flash-lite-latest": "gemini-3.5-flash-lite",
-    "agy-gemini-pro-high-latest": "gemini-3.1-pro-high",
-}
-
 _STATIC_MODEL_LABELS: dict[str, str] = {
-    "gemini-3.7-flash-high": "Gemini 3.7 Flash (High)",
-    "gemini-3.7-flash-medium": "Gemini 3.7 Flash (Medium)",
-    "gemini-3.7-flash-low": "Gemini 3.7 Flash (Low)",
-    "gemini-3.6-flash-high": "Gemini 3.6 Flash (High)",
-    "gemini-3.6-flash-medium": "Gemini 3.6 Flash (Medium)",
-    "gemini-3.6-flash-low": "Gemini 3.6 Flash (Low)",
-    "gemini-3.5-flash-lite": "Gemini 3.6 Flash (Low)",
-    "gemini-3.1-pro-high": "Gemini 3.1 Pro (High)",
-    "gemini-3.1-pro-low": "Gemini 3.1 Pro (Low)",
-    "gemini-3-flash": "Gemini 3 Flash",
-    "claude-sonnet-4-6": "Claude Sonnet 4.6 (Thinking)",
-    "claude-opus-4-6-thinking": "Claude Opus 4.6 (Thinking)",
-    "gpt-oss-120b-medium": "GPT-OSS 120B (Medium)",
     "gemini-pro-orchestrator-neon": "Orchestrator (Neon)",
     "gemini-pro-orchestrator": "Orchestrator (Carbon)",
     "gemini-pro-orchestrator-argon": "Orchestrator (Argon)",
-    "gemini-pro-orchestrator-g1-pro": "Orchestrator (Argon)",
     "o4n": "Orchestrator (Neon)",
     "o4c": "Orchestrator (Carbon)",
     "o4a": "Orchestrator (Argon)",
@@ -53,13 +31,12 @@ _STATIC_MODEL_LABELS: dict[str, str] = {
     "4h": "Gemini 4 Hydrogen (High)",
     "4-hydrogen": "Gemini 4 Hydrogen (High)",
     "gemini-4-hydrogen": "Gemini 4 Hydrogen (High)",
-    "4a": "Gemini 4 Argon (High)",
-    "4-argon": "Gemini 4 Argon (High)",
-    "gemini-4-argon": "Gemini 4 Argon (High)",
+    "4c": "Gemini 4 Carbon (High)",
+    "4-carbon": "Gemini 4 Carbon (High)",
+    "gemini-4-carbon": "Gemini 4 Carbon (High)",
 }
 for _effort in ("low", "medium", "high"):
-    _STATIC_MODEL_LABELS[f"gemini-3.8-flash-{_effort}"] = f"Gemini 3.8 Flash ({_effort.title()})"
-    _STATIC_MODEL_LABELS[f"gemini-4-argon-{_effort}"] = f"Gemini 4 Argon ({_effort.title()})"
+    _STATIC_MODEL_LABELS[f"gemini-4-carbon-{_effort}"] = f"Gemini 4 Carbon ({_effort.title()})"
     for _family in ("sonnet", "opus"):
         _STATIC_MODEL_LABELS[f"claude-{_family}-5-5-{_effort}"] = f"Claude {_family.title()} 5.5 ({_effort.title()})"
 for _effort in ("low", "medium", "high", "xhigh"):
@@ -76,19 +53,8 @@ def _resolve_agy_label(model: str, state_dir: Path) -> str | None:
     if ":" in norm:
         norm = norm.split(":", 1)[1]
     norm = norm.removeprefix("models/")
-    if norm in _DYNAMIC_ALIASES:
-        try:
-            res = json.loads((state_dir / "agy_model_resolution.json").read_text(encoding="utf-8"))
-            resolved = str(((res.get("aliases") or {}).get(norm) or {}).get("current_verified") or "").strip().lower()
-            if resolved and resolved != norm:
-                norm = resolved
-        except Exception:
-            norm = _DYNAMIC_ALIASES[norm]
     if norm in _STATIC_MODEL_LABELS:
         return _STATIC_MODEL_LABELS[norm]
-    if m := re.fullmatch(r"gemini-(\d+\.\d+)-(flash|pro)-(high|medium|low)", norm):
-        ver, fam, eff = m.groups()
-        return f"Gemini {ver} {fam.title()} ({eff.title()})"
     for fname in ("agy_account_model_audit.json", "agy_model_catalog.json"):
         try:
             payload = json.loads((state_dir / fname).read_text(encoding="utf-8"))
@@ -360,18 +326,7 @@ class AntigravityACPProfile(ProviderProfile):
         *,
         scope_id: str | None = None,
     ) -> str:
-        requested = str(requested_model or "").strip()
-        fallback = _DYNAMIC_ALIASES.get(requested)
-        if not fallback:
-            return requested
-        path = Path(get_hermes_home()) / "state" / "agy_model_resolution.json"
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-            item = ((payload.get("aliases") or {}).get(requested) or {})
-            resolved = str(item.get("current_verified") or "").strip()
-            return resolved or fallback
-        except Exception:
-            return fallback
+        return str(requested_model or "").strip()
 
     def get_model_context_length(self, model: str) -> int | None:
         if str(model or "").strip().lower().startswith("claude-"):
@@ -459,58 +414,24 @@ antigravity_acp = AntigravityACPProfile(
         "base_url_env_var": "ANTIGRAVITY_ACP_BASE_URL",
     },
     static_models=(
-        "agy-gemini-flash-high-latest",
-        "agy-gemini-flash-medium-latest",
-        "agy-gemini-flash-low-latest",
-        "agy-gemini-flash-lite-latest",
-        "agy-gemini-pro-high-latest",
         "gemini-pro-orchestrator-neon",
         "gemini-pro-orchestrator",
         "gemini-pro-orchestrator-argon",
         "gemini-4-neon-high",
         "gemini-4-hydrogen-high",
-        "gemini-4-argon-high",
-        "gemini-3.7-flash-high",
-        "gemini-3.7-flash-medium",
-        "gemini-3.7-flash-low",
-        "gemini-3.6-flash-high",
-        "gemini-3.6-flash-medium",
-        "gemini-3.6-flash-low",
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-pro-high",
-        "gemini-3.1-pro-low",
+        "gemini-4-carbon-high",
         "claude-opus-5-5-high",
         "claude-sonnet-5-5-high",
-        "claude-sonnet-4-6",
-        "claude-opus-4-6-thinking",
-        "gpt-oss-120b-medium",
     ),
     fallback_models=(
-        "agy-gemini-flash-high-latest",
-        "agy-gemini-flash-medium-latest",
-        "agy-gemini-flash-low-latest",
-        "agy-gemini-flash-lite-latest",
-        "agy-gemini-pro-high-latest",
         "gemini-pro-orchestrator-neon",
         "gemini-pro-orchestrator",
         "gemini-pro-orchestrator-argon",
         "gemini-4-neon-high",
         "gemini-4-hydrogen-high",
-        "gemini-4-argon-high",
-        "gemini-3.7-flash-high",
-        "gemini-3.7-flash-medium",
-        "gemini-3.7-flash-low",
-        "gemini-3.6-flash-high",
-        "gemini-3.6-flash-medium",
-        "gemini-3.6-flash-low",
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-pro-high",
-        "gemini-3.1-pro-low",
+        "gemini-4-carbon-high",
         "claude-opus-5-5-high",
         "claude-sonnet-5-5-high",
-        "claude-sonnet-4-6",
-        "claude-opus-4-6-thinking",
-        "gpt-oss-120b-medium",
     ),
 )
 

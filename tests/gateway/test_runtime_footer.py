@@ -348,13 +348,13 @@ def test_agy_account_uses_slot_state_and_model_audit(monkeypatch, tmp_path):
                 "primary": {
                     "home": str(primary_home),
                     "rc": 0,
-                    "stdout": "gemini-3.8-flash-high\tGemini 3.8 Flash (High)\n",
+                    "stdout": "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n",
                 },
                 "secondary": {
                     "home": str(secondary_home),
                     "rc": 0,
                     "stdout": (
-                        "gemini-3.8-flash-high\tGemini 3.8 Flash (High)\n"
+                        "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n"
                         "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n"
                     ),
                 },
@@ -384,10 +384,10 @@ def test_agy_account_uses_slot_state_and_model_audit(monkeypatch, tmp_path):
     slots_payload = json.loads((state_dir / "agy_slots.json").read_text(encoding="utf-8"))
     slots_payload["last_executed_slot"] = "primary"
     slots_payload["last_executed_home"] = str(primary_home)
-    slots_payload["last_model"] = "gemini-3.8-flash-high"
+    slots_payload["last_model"] = "gemini-4-hydrogen-low"
     (state_dir / "agy_slots.json").write_text(json.dumps(slots_payload), encoding="utf-8")
 
-    assert _agy_account(model="gemini-3.8-flash-high") == "dirisephan"
+    assert _agy_account(model="gemini-4-hydrogen-low") == "dirisephan"
     assert _agy_account(model="gemini-4-hydrogen-high") == "kevin.liu.xiaolei"
     assert get_label("antigravity-acp", model="gemini-4-hydrogen-high") == "AGY（kevin.liu.xiaolei）"
 

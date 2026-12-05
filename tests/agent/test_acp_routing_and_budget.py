@@ -196,7 +196,7 @@ def test_error_classifier_handles_acp_typed_errors():
     assert c_auth.should_fallback is True
 
     missing_err = ACPProviderError("Not in audit", status_code=400, error_type="model_not_available", scope="model")
-    c_missing = classify_api_error(missing_err, provider="antigravity-acp", model="gemini-3.8-flash-high")
+    c_missing = classify_api_error(missing_err, provider="antigravity-acp", model="gemini-4-neon-high")
     assert c_missing.reason == FailoverReason.model_not_found
     assert c_missing.retryable is False
     assert c_missing.should_fallback is True
