@@ -24,7 +24,7 @@ def test_three_families_exclude_retired_models():
          patch("hermes_cli.models.provider_model_ids", return_value=MODELS):
         result = list_picker_providers(current_provider="openai-codex", current_model="gpt-6.2-sol")
     assert [r["name"] for r in result] == ["Codex", "Gemini", "Claude"]
-    assert result[1]["models"] == ["gemini-4-hydrogen-high", "gemini-4-carbon-high"]
+    assert result[1]["models"] == ["gemini-4-carbon-high"]
     assert result[2]["models"] == ["claude-opus-5-5-high", "claude-sonnet-5-5-high"]
     assert result[1]["provider_slug"] == result[2]["provider_slug"] == "antigravity-acp"
 
@@ -58,7 +58,6 @@ def test_neon_and_future_discovered_high_models_auto_surface():
         "gemini-pro-orchestrator-neon",
         "gemini-pro-orchestrator",
         "gemini-4-neon-high",
-        "gemini-4-hydrogen-high",
         "gemini-4-carbon-high",
         "gemini-4-xenon-high",
     ]
@@ -85,7 +84,6 @@ def test_helium_and_unnumbered_future_high_models_surface_without_lower_efforts(
          patch("hermes_cli.models.provider_model_ids", return_value=discovered):
         result = list_picker_providers(current_provider="openai-codex", current_model="gpt-6.2-sol")
     assert result[0]["models"] == [
-        "gemini-4-hydrogen-high",
         "gemini-4-carbon-high",
         "gemini-helium-high",
         "gemini-lithium-high",
