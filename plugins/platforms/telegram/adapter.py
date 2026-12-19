@@ -4122,6 +4122,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         "gemini-4-carbon-high": "4c Carbon",
         "gemini-4-carbon-medium": "4c Med",
         "gemini-4-carbon-low": "4c Low",
+        "gemini-helium-high": "he Helium",
+        "gemini-helium-xhigh": "he XH",
+        "gemini-helium-medium": "he Med",
+        "gemini-helium-low": "he Low",
         "gemini-pro-orchestrator-neon": "o4n Neon",
         "gemini-pro-orchestrator": "o4c Carbon",
         "o4n": "o4n Neon",
@@ -4129,6 +4133,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         "4n": "4n Neon",
         "4h": "4h Hydrogen",
         "4c": "4c Carbon",
+        "he": "he Helium",
         # Claude
         "claude-sonnet-5-5-high": "Sonnet 5.5",
         "claude-opus-5-5-high": "Opus 5.5",
@@ -4150,6 +4155,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if g_match:
             ver, codename, effort = g_match.groups()
             base = f"{ver} {codename.title()}"
+            suffix = {"high": "", "xhigh": " XH", "medium": " Med", "low": " Low"}[effort]
+            return f"{base}{suffix}"
+        g_unver = _re.fullmatch(r"gemini-(?!\d)(?!flash-|pro-|lite-)([a-z]+)-(low|medium|high|xhigh)", key)
+        if g_unver:
+            codename, effort = g_unver.groups()
+            base = codename.title()
             suffix = {"high": "", "xhigh": " XH", "medium": " Med", "low": " Low"}[effort]
             return f"{base}{suffix}"
         c_match = _re.fullmatch(

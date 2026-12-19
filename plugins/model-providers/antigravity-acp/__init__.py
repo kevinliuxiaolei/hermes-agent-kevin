@@ -32,6 +32,8 @@ _STATIC_MODEL_LABELS: dict[str, str] = {
     "4c": "Gemini 4 Carbon (High)",
     "4-carbon": "Gemini 4 Carbon (High)",
     "gemini-4-carbon": "Gemini 4 Carbon (High)",
+    "he": "Gemini Helium (High)",
+    "gemini-helium": "Gemini Helium (High)",
 }
 for _effort in ("low", "medium", "high"):
     _STATIC_MODEL_LABELS[f"gemini-4-carbon-{_effort}"] = f"Gemini 4 Carbon ({_effort.title()})"
@@ -41,6 +43,7 @@ for _effort in ("low", "medium", "high", "xhigh"):
     _eff_title = "XHigh" if _effort == "xhigh" else _effort.title()
     _STATIC_MODEL_LABELS[f"gemini-4-hydrogen-{_effort}"] = f"Gemini 4 Hydrogen ({_eff_title})"
     _STATIC_MODEL_LABELS[f"gemini-4-neon-{_effort}"] = f"Gemini 4 Neon ({_eff_title})"
+    _STATIC_MODEL_LABELS[f"gemini-helium-{_effort}"] = f"Gemini Helium ({_eff_title})"
 
 
 def _resolve_agy_label(model: str, state_dir: Path) -> str | None:
@@ -417,6 +420,7 @@ antigravity_acp = AntigravityACPProfile(
         "gemini-4-neon-high",
         "gemini-4-hydrogen-high",
         "gemini-4-carbon-high",
+        "gemini-helium-high",
         "claude-opus-5-5-high",
         "claude-sonnet-5-5-high",
     ),
@@ -426,6 +430,7 @@ antigravity_acp = AntigravityACPProfile(
         "gemini-4-neon-high",
         "gemini-4-hydrogen-high",
         "gemini-4-carbon-high",
+        "gemini-helium-high",
         "claude-opus-5-5-high",
         "claude-sonnet-5-5-high",
     ),
