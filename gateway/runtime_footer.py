@@ -95,6 +95,8 @@ _AGY_MODEL_ALIASES: dict[str, str] = {
     "4h": "gemini-4-hydrogen-high",
     "4-hydrogen": "gemini-4-hydrogen-high",
     "gemini-4-hydrogen": "gemini-4-hydrogen-high",
+    "he": "gemini-helium-high",
+    "gemini-helium": "gemini-helium-high",
 }
 
 
