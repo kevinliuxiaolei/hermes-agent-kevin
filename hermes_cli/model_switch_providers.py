@@ -1495,7 +1495,6 @@ def list_picker_providers(
             "gemini-pro-orchestrator-neon",
             "gemini-pro-orchestrator",
             "gemini-4-neon-high",
-            "gemini-4-hydrogen-high",
             "gemini-4-carbon-high",
             "gemini-helium-high",
         ]
@@ -1506,6 +1505,7 @@ def list_picker_providers(
             if (
                 low not in seen_gemini
                 and not low.startswith("gemini-4-argon-")
+                and not low.startswith("gemini-4-hydrogen-")
                 and low != "gemini-pro-orchestrator-argon"
                 and (
                     re.fullmatch(r"gemini-(?:[4-9]|\d{2,})-[a-z0-9-]+-high", low)
